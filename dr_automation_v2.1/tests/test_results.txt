@@ -1,0 +1,24 @@
+038b9449f2933d9a887a263702119edf26eb8a8b075630f0fe371a807a1363e7  source.tsv
+Step log: /tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/analyze/20261213T162726_1408
+Step log: /tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/generate/20261213T162726_1426
+/tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/build/20261213T162726_1456/status
+BLOCKED
+/tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/integrate/20261213T162726_1482/status
+BLOCKED
+/tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/generate/20261213T162726_1426/status
+REVIEW
+/tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/analyze/20261213T162726_1379/status
+FAILED
+/tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/analyze/20261213T162726_1408/status
+REVIEW
+/tmp/tmp.XRaIlYIX7y/workspace/TESTDB_DR/steps/resume/20261213T162726_1469/status
+BLOCKED
+step	attempt	status
+analyze	20261213T162726_1379	FAILED
+analyze	20261213T162726_1408	REVIEW
+build	20261213T162726_1456	BLOCKED
+generate	20261213T162726_1426	REVIEW
+integrate	20261213T162726_1482	BLOCKED
+resume	20261213T162726_1469	BLOCKED
+038b9449f2933d9a887a263702119edf26eb8a8b075630f0fe371a807a1363e7  copy.tsv
+PASS: syntax, help, single-database rejection, metadata round trip, generation, blocked write modes, reporting.
