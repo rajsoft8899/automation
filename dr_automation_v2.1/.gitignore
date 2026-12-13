@@ -1,0 +1,6 @@
+workspace/
+config/*.conf
+config/databases/*.conf
+*.p12
+*.sso
+*.log
