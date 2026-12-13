@@ -1,0 +1,7 @@
+workspace/
+config/environment.conf
+config/zdlra.conf
+config/databases/*.conf
+*.p12
+*.sso
+*.log
