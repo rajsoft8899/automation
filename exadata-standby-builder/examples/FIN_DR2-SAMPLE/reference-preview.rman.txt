@@ -1,0 +1,8 @@
+run {
+allocate channel ra1 device type sbt_tape parms 'SBT_LIBRARY=/u01/app/oracle/product/19/dbhome_1/lib/libra.so,ENV=(RA_WALLET=location=file:/u01/secure/ra credential_alias=ra.example.invalid:1521/RA)';
+allocate channel ra2 device type sbt_tape parms 'SBT_LIBRARY=/u01/app/oracle/product/19/dbhome_1/lib/libra.so,ENV=(RA_WALLET=location=file:/u01/secure/ra credential_alias=ra.example.invalid:1521/RA)';
+allocate channel ra3 device type sbt_tape parms 'SBT_LIBRARY=/u01/app/oracle/product/19/dbhome_1/lib/libra.so,ENV=(RA_WALLET=location=file:/u01/secure/ra credential_alias=ra.example.invalid:1521/RA)';
+allocate channel ra4 device type sbt_tape parms 'SBT_LIBRARY=/u01/app/oracle/product/19/dbhome_1/lib/libra.so,ENV=(RA_WALLET=location=file:/u01/secure/ra credential_alias=ra.example.invalid:1521/RA)';
+restore database preview;
+}
+exit;

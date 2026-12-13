@@ -1,0 +1,8 @@
+Thread 1 requires 4 online groups and at least 5 standby groups.
+Largest online size 4294967296 bytes. Each group needs one member in +DATAC1 and one in +RECOC1.
+Example for ONE missing standby group after DBA review only
+ALTER DATABASE ADD STANDBY LOGFILE THREAD 1 ('+DATAC1','+RECOC1') SIZE 4294967296;
+Thread 2 requires 4 online groups and at least 5 standby groups.
+Largest online size 4294967296 bytes. Each group needs one member in +DATAC1 and one in +RECOC1.
+Example for ONE missing standby group after DBA review only
+ALTER DATABASE ADD STANDBY LOGFILE THREAD 2 ('+DATAC1','+RECOC1') SIZE 4294967296;

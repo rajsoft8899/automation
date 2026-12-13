@@ -1,0 +1,19 @@
+# Bash. Only after all layout checks pass and the thread diff is empty.
+sqlplus -L / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+alter system set standby_file_management=AUTO scope=both sid='*';
+select db_unique_name, database_role, open_mode, current_scn from v$database;
+exit
+SQL
+# STOP HERE for a build without primary interaction. Keep the verification output.

@@ -1,0 +1,10 @@
+Source FIN_DR1 (dr1.example.net / FIN1), DBID 1234567890, resetlogs SCN 88001234
+Target FIN_DR2 on dr2node1.example.net, active FINB1 and offline FINB2
+Shared ASM +DATAC1 and +RECOC1. Shared TDE directory /u05/wallets/FIN_DR2/tde
+Review source.txt for wallet status, redo sizes, control paths and archive gaps.
+Datafile bytes at snapshot: 68719476736
+Keep the archive private. No keys, password files or backup pieces are included.
+Selected standby control file: SAMPLE_FIN_DR1_SBY_001
+Review SBT library /u01/app/oracle/product/19/dbhome_1/lib/libra.so, RA wallet /u01/secure/ra and service ra.example.invalid:1521/RA.
+Confirm the standby control file handle, SBT access, archive coverage and free space.
+No primary endpoint is used by collect, plan, build or finish.

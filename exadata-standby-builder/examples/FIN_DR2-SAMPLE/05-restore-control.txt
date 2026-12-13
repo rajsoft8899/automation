@@ -1,0 +1,1 @@
+rman target / nocatalog cmdfile=reference-control.rman.txt

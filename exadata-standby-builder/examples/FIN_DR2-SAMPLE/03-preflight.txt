@@ -1,0 +1,21 @@
+# Bash. Check usable ASM space against reference-handoff.txt, redo, tempfiles and FRA.
+[[ $(findmnt -rn -T "$wallet" -o TARGET) == /u05 && $(findmnt -rn -M /u05 -o FSTYPE) == acfs ]]
+manifest="$PWD/reference-wallet.sha256.txt"
+(cd "$wallet" && sha256sum -c "$manifest")
+[[ -s $pw && -r $RA_LIB && -r $RA_WALLET/cwallet.sso ]]
+for f in "$sp" "$sp.pre-rac" "$ORACLE_HOME/dbs/init$ORACLE_SID.ora" "$ORACLE_HOME/dbs/spfile.ora"; do [[ ! -e $f && ! -L $f ]] || exit 1; done
+asm_local ls "$DATA/" > data-root.dat
+asm_local ls "$FRA/" > reco-root.dat
+cat data-root.dat reco-root.dat
+if awk -v n="$NEW_UNIQUE/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END {exit !found}' data-root.dat reco-root.dat; then echo "Existing ASM namespace"; exit 1; fi
+# STOP if the target namespace already exists in either listing.
+if sqlplus -L -s / as sysdba > idle-check.dat 2>&1 <<'SQL'
+whenever sqlerror exit failure
+select instance_name,status from v$instance;
+exit
+SQL
+then echo "Instance running"; exit 1; fi
+cat idle-check.dat
+grep -q 'ORA-01034' idle-check.dat || exit 1
+# Proceed ONLY on ORA-01034 indicating the unused local instance.
+mkdir -p "$TARGET_ADMIN/$NEW_UNIQUE/adump"

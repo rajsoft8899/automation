@@ -4,6 +4,10 @@ Generate an offline DR2 restore kit on the existing physical standby. Oracle 19c
 
 **Rehearsal release.** Use an isolated test cluster first. The build creates Oracle files. The RAC command stops the temporary DR2 instance, preserves its local SPFILE as .pre-rac, registers resources and starts the selected instance. No automatic rollback. Do not retry a partially completed build or RAC transition without inspecting the recorded state.
 
+## Sample manual build
+
+Review the [complete FIN_DR2 runbook](examples/FIN_DR2-sample-manual.txt) or browse the [numbered steps and reference files](examples/FIN_DR2-SAMPLE/). [Download the sample ZIP](examples/FIN_DR2-sample-steps.zip). These examples use fictional hosts, backup handles, and wallet hashes. Do not run them on a live system. Use `bash build-standby.sh generate` in the site-specific DR2 kit to create your own files.
+
 ## DR1
 
 Keep the scripts together. Use Bash 4.4+, standard GNU/Linux tools, util-linux, matching Oracle homes and English SRVCTL reports. Test kit generation with fabricated reports as a non-root account using `bash test-standby-kit.sh`.

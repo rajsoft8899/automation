@@ -1,0 +1,39 @@
+# Bash. Review the SQL before submitting this complete block.
+sqlplus -L -s / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+declare n number;
+begin
+ select count(*) into n from v$parameter where (name='cluster_database' and value='FALSE')
+ or (name='spfile' and value='/u01/app/oracle/product/19/dbhome_1/dbs/spfileFINB1.ora')
+ or (name='standby_file_management' and value='MANUAL');
+ if n<>3 then raise_application_error(-20211,'Expected exclusive restore instance'); end if;
+ select count(*) into n from v$logfile where status is not null or
+   (instr(upper(member),upper('+DATAC1/FIN_DR2/'))<>1 and instr(upper(member),upper('+RECOC1/FIN_DR2/'))<>1);
+ if n<>0 then raise_application_error(-20216,'Review inherited log members'); end if;
+ select count(*) into n from v$managed_standby where process like 'MRP%';
+ if n<>0 then raise_application_error(-20212,'Recovery already active'); end if;
+ select count(*) into n from v$datafile_header where error is not null or name is null or instr(upper(name),upper('+DATAC1/FIN_DR2/'))<>1;
+ if n<>0 then raise_application_error(-20213,'Review datafile paths'); end if;
+ select count(distinct upper(regexp_substr(name,'[^/]+',1,1))) into n from v$controlfile
+ where instr(upper(name),upper('+DATAC1/FIN_DR2/'))=1 or instr(upper(name),upper('+RECOC1/FIN_DR2/'))=1;
+ if n<>2 then raise_application_error(-20214,'Review control files'); end if;
+ for g in (select group# id from v$log union all select group# from v$standby_log) loop
+  select count(distinct upper(regexp_substr(member,'[^/]+',1,1))) into n from v$logfile where group#=g.id and status is null
+    and (instr(upper(member),upper('+DATAC1/FIN_DR2/'))=1 or instr(upper(member),upper('+RECOC1/FIN_DR2/'))=1);
+  if n<>2 then raise_application_error(-20215,'Reconcile inherited redo group '||g.id||' before RAC'); end if;
+ end loop;
+end;
+/
+exit
+SQL

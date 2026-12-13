@@ -1,0 +1,29 @@
+# Bash. Mount the restored standby control file. The diff must be empty.
+sqlplus -L -s / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+alter database mount standby database;
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+declare n number;
+begin
+ select count(*) into n from v$database where resetlogs_change#=88001234 and controlfile_type='STANDBY';
+ if n<>1 then raise_application_error(-20217,'Wrong standby control file or incarnation'); end if;
+end;
+/
+spool mounted-files.dat
+select 'DF|'||file#||'|'||creation_change# from v$datafile;
+spool off
+exit
+SQL
+cut -d'|' -f1-3 reference-datafiles.txt | sort > expected.dat
+grep '^DF|' mounted-files.dat | sort > actual.dat
+diff -u expected.dat actual.dat

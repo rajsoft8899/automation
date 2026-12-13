@@ -1,0 +1,21 @@
+# Bash. All members must be readable on target storage.
+sqlplus -L -s / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+spool actual-members.dat
+select member from v$logfile union all select name from v$controlfile;
+spool off
+exit
+SQL
+grep '^+' actual-members.dat > check-members.dat
+while IFS= read -r member; do asm_local ls "$member" || exit 1; done < check-members.dat

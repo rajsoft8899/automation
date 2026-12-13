@@ -1,0 +1,45 @@
+EXADATA STANDBY BUILDER   |   FIN_DR2   |   SAMPLE FOR REVIEW ONLY
+=================================================================
+
+This example uses fictional DR1 metadata and target settings. It was assembled
+from the manual generator templates, without running Oracle or Linux Bash.
+Do not execute it on a customer system. Generate a fresh kit for that site.
+
+DR1    FIN_DR1 on dr1.example.net, database FIN, DBID 1234567890
+DR2    FINB1 running on dr2node1, FINB2 registered offline on dr2node2
+ASM    +DATAC1 and +RECOC1, one control file and one member per group on each
+TDE    /u05/wallets/FIN_DR2/tde on shared ACFS
+Redo   Two threads, four online groups per thread, minimum five standby groups
+       per thread. Each group is 4 GiB. Both diskgroups need at least 72 GiB
+       each for redo alone, in addition to datafiles, FRA and other storage.
+
+The hostnames, backup handle, datafile records and wallet hashes are examples.
+The hashes are deliberately invalid for real wallets. No credentials are included.
+Steps 09 and 13 use control file names discovered at runtime. Step 17 stops with
+DR2 mounted. Step 90 is separate and may contact the primary for missing redo.
+
+DR2 manual build for FIN_DR2 on dr2node1.example.net  |  DBID 1234567890
+DR1 FIN_DR1, backup SAMPLE_FIN_DR1_SBY_001, resetlogs SCN 88001234
+Active FINB1 on dr2node1, offline FINB2 on dr2node2
+DATA +DATAC1, RECO +RECOC1, wallet /u05/wallets/FIN_DR2/tde
+
+Generation did not run any database commands. Check the targets, backup coverage,
+free space, staging and credentials yourself. The review files are private.
+Choose either manual execution or the normal build. Do not run both.
+Manual execution does not create automated restore or finish markers.
+
+Work as the Oracle owner in this directory on dr2node1.example.net. Keep this directory
+under its original kit. Use one fresh Bash session for the numbered Bash steps.
+Copy each command or complete here-document separately. Read each result before
+continuing. Never source this directory or run all files in a loop. Stop on any
+error, unexpected output or conflicting file. A failed command can close the
+subshell. Do not repeat completed operations after an interruption.
+
+01 sets the environment. 02 is optional if stage was completed. 03 checks the
+host. 04 starts a new temporary instance. 05-09 restore, mount and compare.
+10-12 check local files and add only missing standby groups. 13-15 create the
+shared RAC files and register the two instances. 16-17 verify and finish.
+The reference*.txt files are inputs and evidence. Never execute references
+separately. SQL and RMAN files are called from the Bash steps after review.
+No primary change or recovery start is part of this build. Read 90 only after
+the DBA has separately confirmed that direct transport already exists.

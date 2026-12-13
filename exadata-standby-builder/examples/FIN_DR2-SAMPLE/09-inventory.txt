@@ -1,0 +1,26 @@
+# Bash. Resolve actual ASM control file names after restore. Do not guess OMF paths.
+sqlplus -L -s / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+select file#,name,error from v$datafile_header;
+select file#,name from v$tempfile;
+select group#,type,status,member from v$logfile order by group#;
+select thread#,bytes,blocksize,status from v$standby_log;
+select con_id,wrl_parameter,status,wallet_type from v$encryption_wallet;
+spool actual-controls.dat
+select name from v$controlfile order by name;
+spool off
+exit
+SQL
+# STOP for file errors, foreign paths, unusable TDE keys or inherited redo
+# groups needing repair. Reconcile these locally with the DBA before continuing.

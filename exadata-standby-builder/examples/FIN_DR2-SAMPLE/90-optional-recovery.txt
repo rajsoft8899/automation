@@ -1,0 +1,25 @@
+# OPTIONAL. Outside the build. Do not proceed without confirmed transport and
+# archived log coverage. Only DR2 is modified. Oracle may request logs from
+# the primary. Skip this entire file when zero primary contact is required.
+# Review the output of 16 and 17 and verify FIN_PRIMARY resolves to the primary.
+sqlplus -L / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+alter system set fal_server='FIN_PRIMARY' scope=both sid='*';
+alter database recover managed standby database disconnect from session;
+select process,status,thread#,sequence# from v$managed_standby;
+select * from v$archive_gap;
+select name,value,datum_time from v$dataguard_stats;
+exit
+SQL
+# Verify increasing applied sequences on both threads over time.

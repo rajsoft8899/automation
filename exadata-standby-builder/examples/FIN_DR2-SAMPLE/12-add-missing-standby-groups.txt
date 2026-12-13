@@ -1,0 +1,26 @@
+# Bash. Review the SQL before submitting this complete block.
+sqlplus -L -s / as sysdba <<'SQL'
+whenever sqlerror exit failure
+whenever oserror exit failure
+set define off
+set echo off heading off feedback off pages 0 lines 32767 trimspool on tab off
+declare n number;
+begin
+select count(*) into n from v$database where dbid=1234567890 and upper(db_unique_name)='FIN_DR2' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v$instance where upper(instance_name)='FINB1';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/
+declare n number;
+begin
+ for t in (select thread# th,count(*)+1 needed,max(bytes) sz,max(blocksize) bs from v$log group by thread#) loop
+  select count(*) into n from v$standby_log where thread#=t.th and bytes>=t.sz and blocksize=t.bs;
+  for i in 1..(t.needed-n) loop
+   execute immediate 'alter database add standby logfile thread '||t.th||' (''+DATAC1'',''+RECOC1'') size '||t.sz||' blocksize '||t.bs;
+  end loop;
+ end loop;
+end;
+/
+exit
+SQL

@@ -1,0 +1,6 @@
+FINB1.instance_number='1'
+FINB2.instance_number='2'
+FINB1.thread='1'
+FINB2.thread='2'
+FINB1.undo_tablespace='UNDOTBS1'
+FINB2.undo_tablespace='UNDOTBS2'

@@ -1,0 +1,1 @@
+rman target / nocatalog cmdfile=reference-restore.rman.txt

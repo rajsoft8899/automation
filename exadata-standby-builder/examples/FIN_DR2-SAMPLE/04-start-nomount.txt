@@ -1,0 +1,11 @@
+# Bash. Review reference-init.ora.txt first.
+sqlplus -L / as sysdba <<SQL
+whenever sqlerror exit failure
+whenever oserror exit failure
+create spfile from pfile='$PWD/reference-init.ora.txt';
+startup nomount
+select instance_name,status from v\$instance;
+show parameter db_unique_name
+exit
+SQL
+# Confirm the intended DR2 SID and unique name, status STARTED.

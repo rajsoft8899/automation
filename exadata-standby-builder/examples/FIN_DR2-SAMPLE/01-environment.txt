@@ -1,0 +1,34 @@
+# Bash. From this manual directory, start a separate shell with: bash --noprofile --norc
+set -Eeuo pipefail
+umask 077
+unset TWO_TASK LOCAL ORACLE_PDB_SID SQLPATH ORACLE_PATH ORACLE_UNQNAME
+[[ $PWD =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo "Use a simple working path"; exit 1; }
+export LC_ALL=C NLS_LANG=AMERICAN_AMERICA.AL32UTF8
+export SOURCE_UNIQUE=FIN_DR1
+export PRIMARY_UNIQUE=FIN
+export TARGET_HOST=dr2node1.example.net
+export ORACLE_HOME=/u01/app/oracle/product/19/dbhome_1
+export ORACLE_SID=FINB1
+export GRID_HOME=/u01/app/19/grid
+export ASM_SID=+ASM1
+export TARGET_ADMIN=/u01/app/oracle/admin
+export NEW_UNIQUE=FIN_DR2
+export DATA=+DATAC1
+export FRA=+RECOC1
+export RA_LIB=/u01/app/oracle/product/19/dbhome_1/lib/libra.so
+export RA_WALLET=/u01/secure/ra
+[[ $(id -u) != 0 && $(hostname -f) == "$TARGET_HOST" ]] || { echo "Wrong owner or host"; exit 1; }
+export PATH="$ORACLE_HOME/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$ORACLE_HOME/lib"
+wallet="/u05/wallets/$NEW_UNIQUE/tde"
+pw="$ORACLE_HOME/dbs/orapw$ORACLE_SID"
+sp="$ORACLE_HOME/dbs/spfile$ORACLE_SID.ora"
+asm_local(){ ORACLE_HOME="$GRID_HOME" ORACLE_SID="$ASM_SID" LD_LIBRARY_PATH="$GRID_HOME/lib" "$GRID_HOME/bin/asmcmd" "$@"; }
+sha256sum -c manual.sha256.txt
+srvctl config database > registered.dat
+cat registered.dat
+for name in "$NEW_UNIQUE" "$SOURCE_UNIQUE" "$PRIMARY_UNIQUE"; do if grep -ixFq "$name" registered.dat; then echo "Database already registered here: $name"; exit 1; fi; done
+asm_local lsdg
+findmnt -M /u05
+# Before any changes, review the collected inventory in reference-handoff.txt.
+# STOP unless both SIDs are unused, this is a dedicated target cluster, the
+# target namespace is free, and both nodes have the expected homes and ACFS.

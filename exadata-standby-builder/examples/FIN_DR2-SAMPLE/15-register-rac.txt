@@ -1,0 +1,8 @@
+# DR2 only. Provision the named shared ASM aliases first. Review restart policy.
+/u01/app/oracle/product/19/dbhome_1/bin/srvctl add database -db FIN_DR2 -dbname FIN -oraclehome /u01/app/oracle/product/19/dbhome_1 -dbtype RAC -role PHYSICAL_STANDBY -startoption MOUNT -policy MANUAL -spfile +DATAC1/FIN_DR2/spfileFIN_DR2.ora -pwfile +DATAC1/FIN_DR2/orapwFIN_DR2 -acfspath /u05
+/u01/app/oracle/product/19/dbhome_1/bin/srvctl add instance -db FIN_DR2 -instance FINB1 -node dr2node1
+/u01/app/oracle/product/19/dbhome_1/bin/srvctl add instance -db FIN_DR2 -instance FINB2 -node dr2node2
+/u01/app/oracle/product/19/dbhome_1/bin/srvctl start instance -db FIN_DR2 -instance FINB1 -startoption MOUNT
+/u01/app/oracle/product/19/dbhome_1/bin/srvctl status database -db FIN_DR2
+srvctl config database -db FIN_DR2
+# Expect FINB1 on dr2node1 running and FINB2 on dr2node2 offline.

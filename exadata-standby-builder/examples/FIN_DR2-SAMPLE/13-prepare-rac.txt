@@ -1,0 +1,13 @@
+# Bash. Use only the two control file names discovered at step 09.
+mapfile -t controls < <(grep '^+' actual-controls.dat)
+[[ ${#controls[@]} == 2 ]]
+for f in "${controls[@]}"; do [[ $f =~ ^\+[a-zA-Z0-9_./-]+$ ]] || exit 1; done
+printf '%s\n' "${controls[@]}" | grep -iF "$DATA/$NEW_UNIQUE/"
+printf '%s\n' "${controls[@]}" | grep -iF "$FRA/$NEW_UNIQUE/"
+sed -e 's/^\*\.cluster_database=FALSE/*.cluster_database=TRUE/' -e '/^\*\.control_files=/d' -e '/^\*\.undo_tablespace=/d' reference-init.ora.txt > rac.ora
+echo "*.control_files='${controls[0]}','${controls[1]}'" >> rac.ora
+cat reference-instances.ora.txt >> rac.ora
+cat rac.ora
+asm_local ls "$DATA/$NEW_UNIQUE/"
+# STOP if the shared password file or SPFILE alias already exists. Confirm both
+# instance mappings, thread, undo, shared TDE, audit directory and redo layout.

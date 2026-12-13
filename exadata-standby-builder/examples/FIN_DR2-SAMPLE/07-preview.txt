@@ -1,0 +1,2 @@
+rman target / nocatalog cmdfile=reference-preview.rman.txt
+# STOP unless the preview and required recovery range are acceptable.

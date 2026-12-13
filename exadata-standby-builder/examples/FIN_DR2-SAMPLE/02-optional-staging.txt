@@ -1,0 +1,13 @@
+# Bash. Skip if already staged. Enter the protected directory path, never a password.
+read -r -p 'Absolute credential directory: ' input
+[[ $input == /* && -O $input && $(stat -c %a "$input") == 700 && $(realpath "$input") == "$input" ]]
+manifest="$PWD/reference-wallet.sha256.txt"
+(cd "$input" && sha256sum -c "$manifest")
+[[ $(findmnt -rn -M /u05 -o FSTYPE) == acfs && $(realpath -m "$wallet") == "$wallet" ]]
+mkdir -p "$wallet"
+[[ -O $wallet && $(stat -c %a "$wallet") == 700 && $(findmnt -rn -T "$wallet" -o TARGET) == /u05 ]]
+# No replacements. Stop if any destination exists.
+new_copy(){ [[ -f $1 && -s $1 && ! -L $1 && ! -e $2 && ! -L $2 ]] || return 1; (set -C; cat "$1" > "$2"); cmp "$1" "$2"; }
+new_copy "$input/ewallet.p12" "$wallet/ewallet.p12"
+new_copy "$input/cwallet.sso" "$wallet/cwallet.sso"
+new_copy "$input/orapw" "$pw"
