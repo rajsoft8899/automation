@@ -1,0 +1,10 @@
+de386ebf11387bc46684ceda99c25bb48f3bf34ffcaec4c8458facceb2d9c511  ./.gitignore
+2832bb207af8ddc9d92cb1ed05281354b95417658eb4e59da170c833f529df5b  ./CLI_HELP.txt
+b4b587b884cc841c26dd80e86dc565cb021e8f8babc85745260c6af9e9d3a4af  ./README.md
+c5dab4aa0e9e1890b6c9dba21227bd3cc466f1e437d1d4c0509f917d7c4c6325  ./VERSION
+a064dd9d4f9d2b04d2b570b0bf4f074a3fa8f9017ebb6dc7fcd05a81e9567d6d  ./config/databases/TESTDB.conf.example
+fbe74dcd73fd44427db28284138b13052e7d765914866626d3c910214ce33e7b  ./config/environment.conf.example
+0ae0388f214e6e61f571b99284abe53bd7877418a30a257cee30a0270ac4ae4e  ./config/zdlra.conf.example
+8008370993494bd99514c7b99f0ff66e15a4f23bada271f2746d4dbc3cc03d4a  ./dr.sh
+3d7641ace10a9eb5d3c99b10fa34531e5383934046af05439713cf43b6fc5a5b  ./tests/test_cli.sh
+772d8e1867bc59a7c630d45b9e44f78f841ff521d58f69f6e9ee7f468e8ef6e5  ./tests/test_results.txt
