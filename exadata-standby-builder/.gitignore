@@ -1,0 +1,7 @@
+standby-site.sh
+DR2-*/
+*.tar.gz
+*.log
+*.sso
+*.p12
+orapw*

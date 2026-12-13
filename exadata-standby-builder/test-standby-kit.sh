@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Offline generator smoke test. Uses only fabricated reports in a private directory.
+set -Eeuo pipefail
+umask 077
+cd "$(dirname "$0")"
+bash -n prepare-standby.sh
+bash -n standby-site.example.sh
+[[ $(id -u) != 0 ]] || { echo "Use a non-root account"; exit 1; }
+testdir=$(mktemp -d /tmp/dr2test.XXXXXXXX)
+echo "Test artifacts: $testdir"
+cp prepare-standby.sh "$testdir/"
+cd "$testdir"
+mkdir -p fake/bin
+cat > standby-site.sh <<'CONFIG'
+SOURCE_HOST=$(hostname -f)
+SOURCE_HOME="$PWD/fake"
+SOURCE_UNIQUE=DEMO_DR1
+SOURCE_SID=DEMO1
+EXPECTED_DBID=AUTO
+TARGET_HOST=unused.invalid
+TARGET_ADMIN=/tmp/demo
+ACTIVE_NODE=target1
+PEER_NODE=target2
+ORACLE_HOME=/tmp/unconfigured
+ORACLE_SID=TARGET1
+PEER_SID=TARGET2
+NEW_UNIQUE=DEMO_DR2
+PRIMARY_TNS=DEMO_MAIN
+PRIMARY_UNIQUE=DEMO
+DR2_TNS=DEMO_DR2
+PRIMARY_DEST=3
+GRID_HOME=/tmp/unconfigured
+ASM_SID=+ASM1
+DATA=+DATA
+FRA=+RECO
+FRA_GB=100
+RA_LIB=/tmp/unconfigured/libra.so
+RA_WALLET=/tmp/unconfigured/wallet
+RA_SERVICE=unused.invalid
+CF_HANDLE=fixture
+CHANNELS=2
+CONFIG
+cat > fake/bin/sqlplus <<'SQLMOCK'
+#!/usr/bin/env bash
+cat >/dev/null
+cat <<'REPORT'
+ID|12345|DEMO|DEMO_DR1|PHYSICAL STANDBY|YES|800
+RUNNING|DEMO1|node1|1
+VERSION|19.25.0.0.0
+P|cluster_database|TRUE
+P|dg_broker_start|FALSE
+P|log_archive_config|DG_CONFIG=(DEMO,DEMO_DR1)
+P|db_block_size|8192
+RACPARAM|DEMO1|instance_number|1
+RACPARAM|DEMO2|instance_number|2
+RACPARAM|DEMO1|thread|1
+RACPARAM|DEMO2|thread|2
+RACPARAM|DEMO1|undo_tablespace|UNDO1
+RACPARAM|DEMO2|undo_tablespace|UNDO2
+ORL|1|3|104857600
+ORL|2|3|104857600
+DONE
+REPORT
+SQLMOCK
+cat > fake/bin/srvctl <<'SRVMOCK'
+#!/usr/bin/env bash
+case $1 in
+ config) printf '%s\n' 'Database unique name: DEMO_DR1' 'Database role: PHYSICAL_STANDBY' 'Type: RAC' 'Database instances: DEMO1,DEMO2' 'Configured nodes: node1,node2';;
+ status) printf '%s\n' 'Instance DEMO1 is running on node node1' 'Instance DEMO2 is not running on node node2';;
+ *) exit 1;;
+esac
+SRVMOCK
+chmod 700 fake/bin/*
+bash prepare-standby.sh collect
+mkdir extracted
+tar -xzf DR2-*.tar.gz -C extracted
+cd extracted/DR2-*
+bash -n build-standby.sh
+bash build-standby.sh help
+grep -Fxq "TARGET2.undo_tablespace='UNDO2'" generated/instance.ora
+grep -Fxq "*.db_create_online_log_dest_2='+RECO'" generated/init.ora
+grep -Fxq "set dbid 12345;" generated/control.rman
+[[ ! -e generated/primary.sql ]]
+echo "tamper" >> generated/restore.rman
+if bash build-standby.sh help >/dev/null 2>&1; then echo "Checksum failure was missed"; exit 1; fi
+echo "PASS: fixture kit generation, extraction, parameter mapping and checksum rejection"
