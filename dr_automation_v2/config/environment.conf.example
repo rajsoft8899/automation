@@ -1,0 +1,8 @@
+# Copy to environment.conf; use actual approved host FQDNs.
+SOURCE_HOST=devnode1.example.invalid
+TARGET_HOST=dr1node1.example.invalid
+SOURCE_HOME=/u01/app/oracle/product/19c/dbhome_1
+TARGET_HOME=/u01/app/oracle/product/19c/dbhome_1
+WALLET_BASE=/shared/oracle/wallets
+DATA_DG=+DATA
+RECO_DG=+RECO
