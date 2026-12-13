@@ -1,0 +1,22 @@
+DR Automation 2.1 pilot | bash dr.sh MODE --db NAME [options]
+  help                          Show this help (no configuration required)
+  steps                         List ordered deployment stages
+  prereqs --site SOURCE|DR1|TARGET  Collect selected database / infrastructure
+  export --site SOURCE|DR1|TARGET --file PATH  Export metadata TSV (not secrets)
+  import --site SOURCE|DR1|TARGET --file PATH  Import metadata TSV
+  analyze                       Check source identity and supported profile
+  generate                      Generate draft PFILE, RMAN and RAC/broker plans
+  precheck                      Check target binaries, cluster, storage and aliases
+  zdlra                         List catalog backup metadata by DBID
+  verify-step --step tde|password|network  Check manually provisioned prerequisites
+  build --approve-build         BLOCKED: live build not implemented
+  integrate --approve-broker    Show reviewed broker plan; execution disabled
+  validate                      Check mounted target identity, storage and redo
+  status                        Display step records
+  logs --step NAME              Show latest execution log for named step
+  report                        Generate local TXT/TSV/HTML reports
+  resume --approve-build        BLOCKED: validated resume not implemented
+Options: --db NAME (required, exactly one); --site SITE; --file PATH; --step NAME;
+         --approve-build; --approve-broker; --help.
+No --all, wildcards, batch or parallel builds. No install or internet required.
+Read README.md before live use. 19c two-node RAC pilot; limited execution scope.
