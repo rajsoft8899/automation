@@ -9,8 +9,9 @@ tool_dir=$(cd "$(dirname "$0")" && pwd)
 # Extract into a clean private directory. Run bash build-standby.sh help inside the kit.
 # Collect reads DR1 locally. No remote login or primary SQL execution.
 engine=$(realpath "$0")
+source "$tool_dir/standby-setup.sh"
 mode=${1:-plan}
-case $mode in collect|plan|build|finish|apply|status) ;; *) die "collect | plan | build | finish | apply | status";; esac
+case $mode in collect|stage|plan|build|rac|finish|apply|status) ;; *) die "collect | stage | plan | build | rac | finish | apply | status";; esac
 fingerprint=$(sha256sum < "${2:-$tool_dir/standby-site.sh}")
 source "${2:-$tool_dir/standby-site.sh}"
 unset TWO_TASK LOCAL ORACLE_PDB_SID SQLPATH ORACLE_PATH ORACLE_UNQNAME
@@ -22,7 +23,9 @@ for v in "$PEER_SID" "$SOURCE_SID" "$SOURCE_UNIQUE" "$ORACLE_SID" "$NEW_UNIQUE" 
 done
 [[ ( $mode == collect && $EXPECTED_DBID == AUTO ) || $EXPECTED_DBID =~ ^[1-9][0-9]*$ ]] || die "Invalid DBID"
 [[ ${SOURCE_UNIQUE^^} != ${NEW_UNIQUE^^} && ${PRIMARY_TNS^^} != ${DR2_TNS^^} ]] || die "Duplicate identity"
-for p in "$SOURCE_HOME" "$ORACLE_HOME" "$RA_LIB" "$RA_WALLET"; do
+for key in SOURCE_HOME ORACLE_HOME RA_LIB RA_WALLET; do
+ p=${!key}
+ if [[ $mode == collect && $p == AUTO && $key == RA_* ]]; then continue; fi
  [[ $p =~ ^(/[A-Za-z0-9_.-]+)+$ && $p/ != */../* && $p/ != */./* ]] || die "Unsafe path $p"
 done
 [[ $DATA =~ ^\+[A-Z][A-Z0-9_]*$ && $FRA =~ ^\+[A-Z][A-Z0-9_]*$ && $DATA != "$FRA" ]] || die "Two different ASM groups required"
@@ -100,6 +103,19 @@ select 'CONTROL|'||name from v\$controlfile;
 select 'MEMBER|'||group#||'|'||type||'|'||member from v\$logfile;
 select 'ONLINE|'||thread#||'|'||group#||'|'||bytes||'|'||blocksize from v\$log;
 select 'STANDBY|'||thread#||'|'||group#||'|'||bytes||'|'||blocksize from v\$standby_log;
+select distinct 'KEYMODE|'||keystore_mode from v\$encryption_wallet;
+select 'RA|'||
+ regexp_substr(value,'SBT_LIBRARY[[:space:]]*=[[:space:]]*(/[[:alnum:]_./-]+)',1,1,'i',1)||'|'||
+ regexp_substr(value,'location=file:(/[[:alnum:]_./-]+)',1,1,'i',1)||'|'||
+ regexp_substr(value,'credential_alias[[:space:]]*=[[:space:]]*([[:alnum:]_./:-]+)',1,1,'i',1)
+ from v\$rman_configuration where upper(name) like '%CHANNEL%' and upper(value) like '%RA_WALLET%';
+select 'SBYCF|'||to_char(p.completion_time,'YYYYMMDDHH24MISS')||'|'||p.handle
+ from v\$backup_piece p join v\$backup_set b on b.set_stamp=p.set_stamp and b.set_count=p.set_count
+ where b.controlfile_included='SBY' and b.pieces=1 and p.status='A' and p.deleted='NO'
+ and p.device_type like 'SBT%' and p.handle is not null and p.completion_time is not null
+ and exists (select 1 from v\$backup_datafile d where d.set_stamp=b.set_stamp and d.set_count=b.set_count
+ and d.file#=0 and d.resetlogs_change#=(select resetlogs_change# from v\$database))
+ order by p.completion_time desc,p.recid desc fetch first 10 rows only;
 select 'WALLET|'||con_id||'|'||wallet_type||'|'||status||'|'||wrl_parameter from v\$encryption_wallet;
 select 'STORAGE|'||name||'|'||value from v\$parameter where name in ('wallet_root','tde_configuration','db_create_file_dest','db_recovery_file_dest','db_recovery_file_dest_size','spfile');
 select 'BYTES|'||sum(bytes) from v\$datafile;
@@ -117,8 +133,10 @@ SQL
   "$SOURCE_HOME/bin/srvctl" "$op" database -db "$SOURCE_UNIQUE" > "dr1.$op"
  done
  check_rac dr1 "$SOURCE_UNIQUE" "$SOURCE_SID"
+ resolve_dr1_settings
  sha256sum source.txt dr1.config dr1.status > collected.sha256
  cp "$engine" "$bundle/standby-engine.sh"
+ cp "$tool_dir/standby-setup.sh" "$bundle/"
  ORACLE_HOME=$target_home; ORACLE_SID=$target_sid
  export PATH=/usr/bin:/bin
  unset LD_LIBRARY_PATH
@@ -130,11 +148,12 @@ SQL
  mode=generate
 fi
 wallet="/u05/wallets/$NEW_UNIQUE"
-if [[ $mode != status && $mode != generate ]]; then
+if [[ $mode != status && $mode != generate && $mode != stage ]]; then
  [[ $(findmnt -rn -M /u05 -o FSTYPE) == acfs && $(findmnt -rn -T "$wallet/tde" -o TARGET) == /u05 && $(realpath "$wallet/tde") == "$wallet/tde" ]] || die "Expected ACFS wallet under /u05"
  for file in ewallet.p12 cwallet.sso; do
   [[ -r $wallet/tde/$file && -s $wallet/tde/$file && ! -L $wallet/tde/$file ]] || die "Provision TDE wallet first"
  done
+ if [[ $mode == build || $mode == plan || $mode == rac ]]; then verify_tde "$wallet/tde"; fi
 fi
 [[ $RA_SERVICE =~ ^[a-zA-Z0-9_./:-]+$ && $CF_HANDLE =~ ^[a-zA-Z0-9_./:-]+$ && $CHANNELS =~ ^([1-9]|1[0-6])$ && $FRA_GB =~ ^[1-9][0-9]*$ ]] || die "Check RA and sizing"
 if [[ $mode == generate ]]; then
@@ -369,7 +388,7 @@ for key in instance_number thread undo_tablespace; do
 done
 cat > clusterware.review <<EOF
 # DR2 only. Provision the named shared ASM aliases first. Review restart policy.
-$ORACLE_HOME/bin/srvctl add database -db $NEW_UNIQUE -dbname $db -oraclehome $ORACLE_HOME -dbtype RAC -role PHYSICAL_STANDBY -startoption MOUNT -spfile $DATA/$NEW_UNIQUE/spfile$NEW_UNIQUE.ora -pwfile $DATA/$NEW_UNIQUE/orapw$NEW_UNIQUE -acfspath /u05
+$ORACLE_HOME/bin/srvctl add database -db $NEW_UNIQUE -dbname $db -oraclehome $ORACLE_HOME -dbtype RAC -role PHYSICAL_STANDBY -startoption MOUNT -policy MANUAL -spfile $DATA/$NEW_UNIQUE/spfile$NEW_UNIQUE.ora -pwfile $DATA/$NEW_UNIQUE/orapw$NEW_UNIQUE -acfspath /u05
 $ORACLE_HOME/bin/srvctl add instance -db $NEW_UNIQUE -instance $ORACLE_SID -node $ACTIVE_NODE
 $ORACLE_HOME/bin/srvctl add instance -db $NEW_UNIQUE -instance $PEER_SID -node $PEER_NODE
 $ORACLE_HOME/bin/srvctl start instance -db $NEW_UNIQUE -instance $ORACLE_SID -startoption MOUNT
@@ -392,6 +411,12 @@ while IFS='|' read -r tag thread groups bytes; do
  echo "ALTER DATABASE ADD STANDBY LOGFILE THREAD $thread ('$DATA','$FRA') SIZE $bytes;"
 done < source-orl > redo-plan.txt
 cat redo-plan.txt
+if [[ $mode == stage ]]; then stage_credentials "${4:-}"; exit; fi
+if [[ $mode == rac ]]; then
+ [[ ${4:-} == CONFIGURE-RAC ]] || die "Run rac CONFIGURE-RAC after reviewing DR2 paths"
+ configure_rac
+ exit
+fi
 if [[ $mode == finish ]]; then finish_build; exit; fi
 if [[ $mode == build ]]; then
  [[ ! -e $base/restored ]] || die "Existing restore record. Review before attempting a fresh build."
@@ -454,6 +479,8 @@ Shared ASM $DATA and $FRA. Shared TDE directory $wallet/tde
 Review source.txt for wallet status, redo sizes, control paths and archive gaps.
 Datafile bytes at snapshot: $(awk -F'|' '$1=="BYTES"{print $2}' source.txt)
 Keep the archive private. No keys, password files or backup pieces are included.
+Selected standby control file: $CF_HANDLE
+Review SBT library $RA_LIB, RA wallet $RA_WALLET and service $RA_SERVICE.
 Confirm the standby control file handle, SBT access, archive coverage and free space.
 No primary endpoint is used by collect, plan, build or finish.
 EOF
@@ -465,6 +492,7 @@ cd "$(dirname "$0")"
 sha256sum --check --quiet manifest.sha256
 source ./standby-site.sh
 case ${1:-help} in
+ stage|rac) exec bash ./standby-engine.sh "$1" ./standby-site.sh ./snapshot "${2:-}" ;;
  apply)
   [[ ${2:-} == TRANSPORT-READY ]] || { echo "Stopped: direct transport must be confirmed first" >&2; exit 2; }
   exec bash ./standby-engine.sh apply ./standby-site.sh ./snapshot "$2" ;;
@@ -474,13 +502,13 @@ case ${1:-help} in
 DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
 1. Review generated/ and snapshot/. Confirm two free SIDs, matching homes, ASM space,
    new ASM namespace, correct backup, usable archived logs and shared ACFS on both nodes.
-   Prestage /u05/wallets/$NEW_UNIQUE/tde/ewallet.p12 and cwallet.sso and matching local password file
-   $ORACLE_HOME/dbs/orapw$ORACLE_SID. Do not include keys in this kit.
+   bash build-standby.sh stage /absolute/protected/directory
+   Provide DR1 ewallet.p12, cwallet.sso and orapw separately. Keep RA credentials local.
 2. bash build-standby.sh plan
 3. bash build-standby.sh build   (creates files and restores the database; do not repeat)
-4. Review the printed build directory and rac.ora.review. Reconcile inherited redo
-   paths and tempfiles. Stop temporary instance. Use reviewed shared-files.review
-   and clusterware.review with the DBA to configure RAC. Mount only $ORACLE_SID.
+4. Review rac.ora.review, reconcile inherited redo paths and tempfiles. Leave the
+   restored instance mounted. Run bash build-standby.sh rac CONFIGURE-RAC
+   to add missing SRLs, create shared files, restart via Clusterware and verify.
 5. bash build-standby.sh finish  (checks DR2 and prints commented DBA notes)
 6. STOP for a build with no primary changes. Without existing direct transport,
    DR2 will not stay synchronized. No transport change is authorized by this kit.
@@ -495,7 +523,7 @@ RUNNER
  bash -n "$bundle/build-standby.sh"
  chmod 700 "$bundle/build-standby.sh"
  cd "$bundle"
- sha256sum standby-engine.sh standby-site.sh build-standby.sh snapshot/* generated/* > manifest.sha256
+ sha256sum standby-engine.sh standby-setup.sh standby-site.sh build-standby.sh snapshot/* generated/* > manifest.sha256
  cd "$tool_dir"
  tar -czf "$bundle.tar.gz" -- "${bundle##*/}"
  tar -tzf "$bundle.tar.gz" >/dev/null
@@ -508,10 +536,7 @@ for artifact in instance.ora init.ora control.rman preview.rman restore.rman clu
 done
 echo "Review source.txt, init.ora, and *.rman"
 [[ -x $GRID_HOME/bin/asmcmd && -n $ASM_SID ]] || die "Check ASM environment"
-"$ORACLE_HOME/bin/srvctl" config database > registered.txt
-for reserved in "$NEW_UNIQUE" "$PRIMARY_UNIQUE" "$SOURCE_UNIQUE"; do
- if grep -ixFq "$reserved" registered.txt; then die "Target cluster already hosts $reserved"; fi
-done
+target_cluster
 [[ -r $RA_LIB && -r $RA_WALLET/cwallet.sso && -s $ORACLE_HOME/dbs/orapw$ORACLE_SID ]] || die "Missing RA module, wallet or password file"
 ORACLE_HOME="$GRID_HOME" ORACLE_SID="$ASM_SID" LD_LIBRARY_PATH="$GRID_HOME/lib" "$GRID_HOME/bin/asmcmd" lsdg > disk-groups.txt
 cat disk-groups.txt
@@ -519,6 +544,9 @@ for group in "$DATA" "$FRA"; do
  awk -v g="${group#+}/" '$1=="MOUNTED" && toupper($NF)==g {ok=1} END {exit !ok}' disk-groups.txt || die "ASM diskgroup unavailable: $group"
 done
 [[ $mode == build ]] || exit 0
+asm_local ls "$DATA/" > data-root.txt
+asm_local ls "$FRA/" > reco-root.txt
+if awk -v n="$NEW_UNIQUE/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END {exit !found}' data-root.txt reco-root.txt; then die "Existing target ASM namespace"; fi
 mkdir -p "$TARGET_ADMIN/$NEW_UNIQUE/adump"
 [[ $run =~ ^/[a-zA-Z0-9_./-]+$ ]] || die "Unsafe HOME"
 sql <<SQL
@@ -566,4 +594,5 @@ create spfile='$DATA/$NEW_UNIQUE/spfile$NEW_UNIQUE.ora' from pfile='$run/rac.ora
 # Retire the temporary local SPFILE safely before starting via Clusterware.
 # Then follow clusterware.review. Recheck placement and restart policy.
 EOF
-echo "Restore complete. Review rac.ora.review, configure Clusterware and mount one RAC instance, then run finish."
+sha256sum rac.ora.review > rac.sha
+echo "Review the generated RAC settings, check inherited redo paths, then run rac CONFIGURE-RAC."

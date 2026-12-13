@@ -1,40 +1,47 @@
 # Exadata Standby Builder
 
-Offline Bash toolkit for preparing a second Oracle 19c physical standby on Exadata. The active DR1 host collects metadata locally. DR2 restores from ZDLRA and receives redo directly from the primary. The build stops at a mounted and verified DR2. No stage logs into the primary for administration. The primary DBA reference is commented plain text. Leave it unused to keep the primary unchanged.
+Generate an offline DR2 restore kit on the existing physical standby. Oracle 19c, administrator-managed two-node RAC, two configured instances and one running per standby, two primary threads, broker off. The program uses local OS authentication. It never logs in to the primary. No SSH, Python or internet connection is required. ZDLRA must be reachable from DR2.
 
-**Rehearsal release.** Validate on an isolated cluster before use. Requires Bash 4.4+, GNU/Linux utilities, Oracle and Grid tools, administrator-managed RAC with two configured instances and one running on each standby, broker off, and English SRVCTL output. The source SPFILE needs explicit instance_number, thread and undo_tablespace per SID.
+**Rehearsal release.** Use an isolated test cluster first. The build creates Oracle files. The RAC command stops the temporary DR2 instance, preserves its local SPFILE as .pre-rac, registers resources and starts the selected instance. No automatic rollback. Do not retry a partially completed build or RAC transition without inspecting the recorded state.
 
-## Test without Oracle
+## DR1
 
-Run `bash test-standby-kit.sh` as a non-root user. It substitutes sample SQL*Plus and SRVCTL output, builds a test archive and checks the local-only restore plan, recovery gate, commented handoff and tamper detection. It does not perform a restore.
-
-## Prepare on DR1
+Keep the scripts together. Use Bash 4.4+, standard GNU/Linux tools, util-linux, matching Oracle homes and English SRVCTL reports. Test kit generation with fabricated reports as a non-root account using `bash test-standby-kit.sh`.
 
 ```bash
 cp standby-site.example.sh standby-site.sh
 chmod 600 standby-site.sh
-# Edit standby-site.sh for the source, target, primary aliases and ZDLRA handle.
+# Edit standby-site.sh for the selected database and destination
 bash prepare-standby.sh collect
 ```
 
-Use a trusted configuration. Keep the generated archive private. Transfer it through an approved channel, compare the printed SHA-256 independently, then extract into a private directory on DR2. Keep wallet and password files separate.
+- Specify DR1 host, home, active SID and unique name. DR1 needs explicit per-SID instance_number, thread and undo_tablespace settings. The collector checks the role and discovers DBID, RAC configuration, selected parameters, datafiles, recovery information, redo and control file paths.
+- Set the target hosts, SIDs, DATA and FRA (RECO) diskgroups, Grid and database homes, admin path, FRA size, channel count and service aliases. Confirm the target is a separate cluster with empty target namespaces. Reserve both SIDs and the unique name. Check ACFS and the audit directory on both nodes.
+- AUTO for RA_LIB, RA_WALLET and RA_SERVICE looks for one distinct persistent RMAN SBT configuration with SBT_LIBRARY and RA_WALLET, location=file: and credential_alias. Oracle-home-relative paths follow the target home. For job-only settings, nonstandard formats or different DR2 paths, specify all three. No raw channel strings or credential files are exported. Install the authorized Recovery Appliance module and RA credential wallet separately.
+- For CF_HANDLE=AUTO, first confirm SBT_IS_ZDLRA_ONLY=YES is true for this database. The latest available single-piece SBT standby control file in this incarnation is selected from DR1 control-file records. Mixed media requires an explicit tested handle. Review the choice in generated/handoff.txt. Local metadata cannot prove appliance availability. NOCATALOG restore needs a control file with the relevant datafile backup records. No historical archive recovery from the appliance is automated.
+- Requires a standard shared auto-login FILE wallet, united mode. Local auto-login, isolated PDB keystores and external key managers are outside this workflow. The snapshot includes wallet paths and hashes. Historical key coverage and password-file currency require independent checks.
 
-## Build on DR2
+Transfer the generated tar.gz through a trusted channel, verify its separately communicated checksum, and extract in a private directory. Transfer the two DR1 wallet files and the matching database password file separately using the approved secure mechanism. Never commit secrets or generated kits.
 
-From inside the extracted directory run `bash build-standby.sh help` and `bash build-standby.sh plan`. Read generated/handoff.txt and review all generated commands. Plan checks mounted diskgroups, Clusterware registrations and local prerequisites. Compare available ASM space with required capacity including redo, tempfiles and FRA. Plan does not prove backup availability or key coverage. The target cluster must be separate from the primary and DR1. Use trusted Oracle homes, SQL*Plus profiles and configuration files. Confirm unused target resources, matching homes, DATA and RECO capacity, an ACFS wallet under /u05, password file, and ZDLRA access. The NOCATALOG restore needs usable backup metadata in the standby control file. Keep historical redo available for recovery.
+## DR2
 
-1. Run `bash build-standby.sh build` once. It creates a temporary local SPFILE and restores the database. Do not rerun over a partial restore.
-2. Review inherited redo paths, multiplexing and tempfiles. Provision shared files and register both RAC instances using the reviewed commands. Mount only the designated instance.
-3. Run `bash build-standby.sh finish`. The checks require an ASM SPFILE, both configured instances with one running, both threads, and DATA and RECO copies of controls and every redo group. The handoff is a commented primary-dba-review.txt. **Stop here for a build without primary changes.**
+Use the database owner on TARGET_HOST. The stage input must be an absolute, private directory owned by that account with mode 700, containing ewallet.p12, cwallet.sso and the matching password file named orapw. Avoid shell profiles that change the connection target.
 
-## Optional post-build recovery
+```bash
+bash build-standby.sh help
+bash build-standby.sh stage /secure/incoming/FIN_DR2
+bash build-standby.sh plan
+```
 
-Direct redo transport must already exist for continuous synchronization without changing the primary. The kit does not verify this remotely. Without transport the restore alone is not a synchronized standby. Do not run the optional recovery command when zero primary contact is required.
+Stage checks both wallet hashes before installing them in /u05/wallets/NEW_UNIQUE/tde on ACFS and places the local password file in the database home. Existing different files are refused. Skip stage if identical wallet files and a valid local password file are already provisioned. Review generated commands, available capacity, backup coverage and the provisioned paths before continuing.
 
-Only after the DBA independently confirms direct transport and availability of all required redo, use `bash build-standby.sh apply TRANSPORT-READY`. This requires a successful finish for this restore and configures FAL_SERVER on DR2 before initiating recovery. Oracle may then request missing logs from the primary. Use `bash build-standby.sh status` and verify advancing sequences for both threads and absence of gaps.
+1. `bash build-standby.sh build` restores the standby control file and datafiles into the target diskgroups. Inspect rac.ora.review and verify actual redo and tempfile paths. Leave the exclusive instance mounted.
+2. `bash build-standby.sh rac CONFIGURE-RAC` adds missing sized standby groups for both threads. Inherited groups must already have valid local DATA and RECO members. Reconcile stale groups with a DBA. No existing group is dropped or cleared. The command copies the password file into DATA via ASMCMD, creates the shared SPFILE, registers the database and both instances with MANUAL policy, mounts only the requested instance and checks the layout. Requires ASMCMD password file permissions. Review policy for site restart needs. The .review files are references, not additional steps after a successful RAC run.
+3. `bash build-standby.sh finish` verifies DR2 and prints commented DBA notes. **Stop here for no primary changes.** Without existing direct transport this is a restored standby awaiting synchronization.
+4. Only after independent verification of direct transport and redo availability, `bash build-standby.sh apply TRANSPORT-READY` enables FAL on DR2 and starts recovery. Oracle may request missing logs from the primary. Use `bash build-standby.sh status` and check both threads, fresh lag readings and no gaps.
 
-## Scope
+Keep the original kit, Oracle user and configuration for the entire build. Logs and markers are under ~/.dr2-SID. Locks are local to the selected host. Keep trusted copies private and prevent concurrent starts on the peer.
 
-DR1 is queried for identity, incarnation, active and configured RAC instances, selected effective parameters, per-instance undo/thread settings, file creation IDs and sizes, control and redo layout, wallet metadata, applied sequences and known gaps. DR1 cannot supply the remote node layout, validated ZDLRA backup handle, credentials, usable TDE keys or current primary configuration. Supply target values in the template and stage secrets separately. Keep the kit private.
+## Oracle 19c references
 
-The scripts do not provision encryption keys, automatically repair inherited log groups, restore historical archives or register Clusterware resources. No SSH or internet access is required. Restoring needs connectivity to ZDLRA. Review all manual Oracle commands before use.
+[Backup set metadata](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-BACKUP_SET.html), [persistent RMAN settings](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-RMAN_CONFIGURATION.html), [ASMCMD password file operations](https://docs.oracle.com/en/database/oracle/oracle-database/19/ostmg/part-ii-oracle-asm-instances-and-disk-groups/managing-oracle-asm-with-asmcmd.html) and [SRVCTL syntax](https://docs.oracle.com/en/database/oracle/oracle-database/19/racad/server-control-utility-reference.html).

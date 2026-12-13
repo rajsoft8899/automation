@@ -4,13 +4,16 @@ set -Eeuo pipefail
 umask 077
 cd "$(dirname "$0")"
 bash -n prepare-standby.sh
+bash -n standby-setup.sh
 bash -n standby-site.example.sh
 [[ $(id -u) != 0 ]] || { echo "Use a non-root account"; exit 1; }
 testdir=$(mktemp -d /tmp/dr2test.XXXXXXXX)
 echo "Test artifacts: $testdir"
-cp prepare-standby.sh "$testdir/"
+cp prepare-standby.sh standby-setup.sh "$testdir/"
 cd "$testdir"
-mkdir -p fake/bin
+mkdir -p fake/bin fake/tde
+echo fake-wallet-sentinel > fake/tde/ewallet.p12
+echo fake-autologin-sentinel > fake/tde/cwallet.sso
 cat > standby-site.sh <<'CONFIG'
 SOURCE_HOST=$(hostname -f)
 SOURCE_HOME="$PWD/fake"
@@ -34,16 +37,21 @@ ASM_SID=+ASM1
 DATA=+DATA
 FRA=+RECO
 FRA_GB=100
-RA_LIB=/tmp/unconfigured/libra.so
-RA_WALLET=/tmp/unconfigured/wallet
-RA_SERVICE=unused.invalid
-CF_HANDLE=fixture
+RA_LIB=AUTO
+RA_WALLET=AUTO
+RA_SERVICE=AUTO
+CF_HANDLE=AUTO
+SBT_IS_ZDLRA_ONLY=YES
 CHANNELS=2
 CONFIG
 cat > fake/bin/sqlplus <<'SQLMOCK'
 #!/usr/bin/env bash
 cat >/dev/null
+echo "RA|$ORACLE_HOME/lib/libra.so|$ORACLE_HOME/wallet|unused.invalid"
+echo "WALLET|1|AUTOLOGIN|OPEN|$ORACLE_HOME/tde/"
 cat <<'REPORT'
+SBYCF|20260101120000|latest_handle
+SBYCF|20251231090000|older_handle
 ID|12345|DEMO|DEMO_DR1|PHYSICAL STANDBY|YES|800
 RUNNING|DEMO1|node1|1
 VERSION|19.25.0.0.0
@@ -79,6 +87,16 @@ tar -xzf DR2-*.tar.gz -C extracted
 cd extracted/DR2-*
 bash -n build-standby.sh
 bash build-standby.sh help
+grep -Fq "restore standby controlfile from 'latest_handle'" generated/control.rman
+grep -Fq 'SBT_LIBRARY=/tmp/unconfigured/lib/libra.so' generated/control.rman
+grep -Fq 'RA_WALLET=location=file:/tmp/unconfigured/wallet credential_alias=unused.invalid' generated/control.rman
+if grep -rEq 'fake-(wallet|autologin)-sentinel' .; then echo "Secret leaked"; exit 1; fi
+source ./standby-setup.sh
+die(){ echo "$*" >&2; exit 1; }
+snapshot=$PWD/snapshot
+verify_tde "$testdir/fake/tde"
+echo mutated >> "$testdir/fake/tde/cwallet.sso"
+if ( verify_tde "$testdir/fake/tde" ) 2>/dev/null; then echo "Wallet mismatch missed"; exit 1; fi
 grep -Fxq "TARGET2.undo_tablespace='UNDO2'" generated/instance.ora
 grep -Fxq "*.db_create_online_log_dest_2='+RECO'" generated/init.ora
 grep -Fxq "set dbid 12345;" generated/control.rman

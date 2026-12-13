@@ -2,12 +2,9 @@
 # Trusted config only. Edit before use. Run collect on DR1. Target settings are embedded in the generated kit.
 # Oracle 19c, administrator-managed RAC, broker off. Explicit per-SID
 # instance_number, thread and undo_tablespace in the DR1 SPFILE required.
-# Prestage matching password file and shared auto-login wallet with historical keys
-# at /u05/wallets/<NEW_UNIQUE>/tde on ACFS. Verify both nodes and ASM free space.
-# DR2 requires a new unused SID, private storage namespace and matched Oracle home.
-# NOCATALOG restore requires standby control file metadata and access to ZDLRA.
-# Reconcile inherited redo groups and provision shared SPFILE and Clusterware
-# manually before finish. Reserve primary destination and review generated SQL.
+# Preinstall the ZDLRA software and credential wallet. Provide DR1's standard
+# auto-login TDE pair and password file separately to the protected stage command.
+# Review DR2 space, /u05 on both nodes and inherited redo before RAC transition.
 # Do not repeat build over a partial restore. Rehearse on an isolated test system.
 TARGET_HOST=dr2node1.example.net
 ACTIVE_NODE=dr2node1
@@ -33,8 +30,12 @@ PRIMARY_TNS=FIN_PRIMARY
 # Proposed unused primary destination slot, verified by DBA
 PRIMARY_DEST=3
 DR2_TNS=FIN_DR2
-RA_LIB=/u01/app/oracle/product/19/dbhome_1/lib/libra.so
-RA_WALLET=/u01/secure/ra
-RA_SERVICE=ra.example.net:1521/ra_service
-CF_HANDLE=REPLACE_ME
+# AUTO reads persistent RMAN channel metadata. Override for target-specific paths.
+RA_LIB=AUTO
+RA_WALLET=AUTO
+RA_SERVICE=AUTO
+# Only set YES if every SBT backup on DR1 belongs to the requested ZDLRA.
+# Otherwise set CF_HANDLE explicitly to a tested standby control file handle.
+SBT_IS_ZDLRA_ONLY=NO
+CF_HANDLE=AUTO
 CHANNELS=4
