@@ -1,0 +1,18 @@
+Step log: /tmp/tmp.bV3qjeKJuh/workspace/TESTDB_DR2/steps/generate/20261213T165243_2681
+Generated command set: /tmp/tmp.bV3qjeKJuh/workspace/TESTDB_DR2/steps/generate/20261213T165243_2681/commands
+No Oracle operations executed.
+./auxiliary_start.sql: OK
+./broker_add.dgm: OK
+./broker_before.dgm: OK
+./create_spfile.sql: OK
+./duplicate.rman: OK
+./init.ora: OK
+./init_rac_pointer.ora: OK
+./rac_parameters.sql: OK
+./rac_registration.txt: OK
+./sequence.txt: OK
+./srl.sql: OK
+./storage_validate.sql: OK
+Step log: /tmp/tmp.bV3qjeKJuh/workspace/TESTDB_DR2/steps/generate/20261213T165243_2742
+Step log: /tmp/tmp.bV3qjeKJuh/workspace/TESTDB_DR2/steps/generate/20261213T165243_2765
+PASS: syntax, command generation, per-thread SRL count, checksum, mismatched DR1 rejection, missing undo rejection. No Oracle execution.

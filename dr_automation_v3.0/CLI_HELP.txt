@@ -1,6 +1,7 @@
 DR Automation 3.0 pilot | bash dr.sh COMMAND [options]
   prereqs                 Collect on PROD, DR1 or DEV (auto-detect local host)
   prepare                 On DEV: import metadata, analyze, precheck, ZDLRA list, generate
+  generate                On DEV: regenerate review-only commands from imported metadata
   build                   BLOCKED: live build requires validated implementation
   integrate               BLOCKED: broker changes require validated implementation
   validate                On DEV: inspect existing selected standby

@@ -7,6 +7,7 @@ usage(){ cat <<'HELP'
 DR Automation 3.0 pilot | bash dr.sh COMMAND [options]
   prereqs                 Collect on PROD, DR1 or DEV (auto-detect local host)
   prepare                 On DEV: import metadata, analyze, precheck, ZDLRA list, generate
+  generate                On DEV: regenerate review-only commands from imported metadata
   build                   BLOCKED: live build requires validated implementation
   integrate               BLOCKED: broker changes require validated implementation
   validate                On DEV: inspect existing selected standby
@@ -21,7 +22,7 @@ HELP
 }
 cmd=${1:-help}; shift || :
 [[ $# == 0 ]] || { [[ $# == 1 && $1 == --help ]] && { usage; exit 0; }; echo 'Invalid options' >&2; exit 2; }
-case $cmd in help|--help) usage; exit 0;; prereqs|prepare|build|integrate|validate|resume|status|report) ;; *) echo 'Unknown command' >&2; exit 2;; esac
+case $cmd in help|--help) usage; exit 0;; prereqs|prepare|generate|build|integrate|validate|resume|status|report) ;; *) echo 'Unknown command' >&2; exit 2;; esac
 for f in environment.conf zdlra.conf database.conf; do [[ -f $BASE/$f && ! -L $BASE/$f && -O $BASE/$f ]] || { echo "Missing/unsafe $f" >&2; exit 1; }; [[ $(stat -c %a "$BASE/$f") =~ ^(400|600)$ ]] || { echo "Protect $f with mode 600" >&2; exit 1; }; done
 value(){ awk -v key="$2" 'index($0,key"=")==1 {n++;v=substr($0,length(key)+2)} END {if(n!=1)exit 1;print v}' "$BASE/$1"; }
 db=$(value database.conf DB_NAME); [[ $db =~ ^[A-Za-z][A-Za-z0-9_]{0,7}$ && ${db^^} != ALL ]] || exit 2
@@ -55,6 +56,7 @@ case $cmd in
   awk -F'|' -v id="$id" -v u="${oldunique^^}" '$1=="DBID"{a++;x=$2} $1=="UNIQUE"{b++;y=$2} $1=="ROLE"{c++;z=$2} END{exit !(a==1&&b==1&&c==1&&x==id&&y==u&&z=="PHYSICAL STANDBY")}' "$BASE/inbox/DR1.tsv" || { echo 'DR1 metadata identity mismatch' >&2; exit 1; }
   run prereqs --site TARGET; run analyze; run precheck; run zdlra; run generate; run report
   ;;
+ generate) [[ $host == "$dev" ]] || { echo "Generate only on DEV/DR2" >&2; exit 1; }; run generate; run report;;
  validate) [[ $host == "$dev" ]] || exit 1; run validate; run report;;
  status|report) run "$cmd";;
  build|integrate|resume) echo 'BLOCKED: live execution not validated or implemented in this pilot release.' >&2; exit 3;;
