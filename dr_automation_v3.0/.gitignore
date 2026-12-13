@@ -1,0 +1,8 @@
+workspace/
+config/
+inbox/
+outbox/
+.v3.lock
+*.log
+*.p12
+*.sso

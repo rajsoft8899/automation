@@ -1,0 +1,6 @@
+PASS Bash syntax
+PASS help
+PASS build rejected
+PASS integrate rejected
+PASS resume rejected
+PASS bulk option rejected

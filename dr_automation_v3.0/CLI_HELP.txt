@@ -1,0 +1,13 @@
+DR Automation 3.0 pilot | bash dr.sh COMMAND [options]
+  prereqs                 Collect on PROD, DR1 or DEV (auto-detect local host)
+  prepare                 On DEV: import metadata, analyze, precheck, ZDLRA list, generate
+  build                   BLOCKED: live build requires validated implementation
+  integrate               BLOCKED: broker changes require validated implementation
+  validate                On DEV: inspect existing selected standby
+  resume                  BLOCKED: safe resume not implemented
+  status                  Show step status
+  report                  Generate HTML, TXT and TSV summary
+  help                    Show help
+Options: --help. No database list, wildcards, parallel or bulk execution.
+Set exactly one DB_NAME in database.conf. Copy metadata from PROD and DR1 to
+DEV inbox/PROD.tsv and inbox/DR1.tsv using approved transfer. See README.
