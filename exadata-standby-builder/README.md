@@ -31,9 +31,29 @@ Use the database owner on TARGET_HOST. The stage input must be an absolute, priv
 bash build-standby.sh help
 bash build-standby.sh stage /secure/incoming/FIN_DR2
 bash build-standby.sh plan
+bash build-standby.sh generate
 ```
 
 Stage checks both wallet hashes before installing them in /u05/wallets/NEW_UNIQUE/tde on ACFS and places the local password file in the database home. Existing different files are refused. Skip stage if identical wallet files and a valid local password file are already provisioned. Review generated commands, available capacity, backup coverage and the provisioned paths before continuing.
+
+### Manual review and execution
+
+Run `bash build-standby.sh generate` from the extracted DR2 kit. It checks the manifest and renders a fresh private `manual-<DB_UNIQUE_NAME>.<random>/` directory on each run. It needs no Oracle connection, does not run any database commands and can also be used before staging. Existing kits from older releases need to be regenerated on DR1.
+
+Read `00-START-HERE.txt`. Use one fresh Bash session in that directory, reviewing each numbered text file before copying commands. Submit a complete here-document or compound statement as a unit. The reference files contain the actual generated parameter and RMAN inputs. Never run the directory in a loop. Review all target paths and permissions, including staging inputs if needed. The manual path does not create automatic engine markers. Choose **one** execution path.
+
+| Text files | DBA task |
+|---|---|
+| 01-04 | Verify environment, optionally stage credentials, run preflight and start NOMOUNT |
+| 05-09 | Restore and validate the standby control file, preview, restore datafiles, inspect actual ASM names |
+| 10-12 | Check inherited members and add only missing standby groups |
+| 13-15 | Prepare RAC parameters, shared files and Clusterware registrations |
+| 16-17 | Verify RAC, both redo threads and storage, then stop without contacting the primary |
+| 90 | Optional recovery only after independent confirmation of direct transport |
+
+No passwords or wallet bytes are copied to the manual directory. Keep it private as it includes database and storage metadata. Generation does not validate live resources. Save the output of each step. Stop and inspect any failure before proceeding.
+
+### Automated alternative
 
 1. `bash build-standby.sh build` restores the standby control file and datafiles into the target diskgroups. Inspect rac.ora.review and verify actual redo and tempfile paths. Leave the exclusive instance mounted.
 2. `bash build-standby.sh rac CONFIGURE-RAC` adds missing sized standby groups for both threads. Inherited groups must already have valid local DATA and RECO members. Reconcile stale groups with a DBA. No existing group is dropped or cleared. The command copies the password file into DATA via ASMCMD, creates the shared SPFILE, registers the database and both instances with MANUAL policy, mounts only the requested instance and checks the layout. Requires ASMCMD password file permissions. Review policy for site restart needs. The .review files are references, not additional steps after a successful RAC run.

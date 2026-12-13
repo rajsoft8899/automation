@@ -5,11 +5,12 @@ umask 077
 cd "$(dirname "$0")"
 bash -n prepare-standby.sh
 bash -n standby-setup.sh
+bash -n standby-manual.sh
 bash -n standby-site.example.sh
 [[ $(id -u) != 0 ]] || { echo "Use a non-root account"; exit 1; }
 testdir=$(mktemp -d /tmp/dr2test.XXXXXXXX)
 echo "Test artifacts: $testdir"
-cp prepare-standby.sh standby-setup.sh "$testdir/"
+cp prepare-standby.sh standby-setup.sh standby-manual.sh "$testdir/"
 cd "$testdir"
 mkdir -p fake/bin fake/tde
 echo fake-wallet-sentinel > fake/tde/ewallet.p12
@@ -87,6 +88,26 @@ tar -xzf DR2-*.tar.gz -C extracted
 cd extracted/DR2-*
 bash -n build-standby.sh
 bash build-standby.sh help
+# Generate twice without a real Oracle installation. No previous edits are overwritten.
+bash build-standby.sh generate
+bash build-standby.sh generate
+kits=(manual-DEMO_DR2.*)
+[[ ${#kits[@]} == 2 ]]
+for dir in "${kits[@]}"; do
+ (
+  cd "$dir"
+  sha256sum --check --quiet manual.sha256.txt
+  for n in {00..17} 90; do steps=("$n"-*.txt); [[ ${#steps[@]} == 1 && -s ${steps[0]} ]]; done
+  cmp reference-control.rman.txt ../generated/control.rman
+  cmp reference-restore.rman.txt ../generated/restore.rman
+  cmp reference-init.ora.txt ../generated/init.ora
+  if grep -Ei 'fal_server|recover managed standby database|log_archive_dest_[2-9]=' 0[1-9]-*.txt 1[0-7]-*.txt; then exit 1; fi
+  grep -Fq "alter system set fal_server='DEMO_MAIN'" 90-optional-recovery.txt
+  grep -Fq 'TARGET1' 15-register-rac.txt
+  grep -Fq 'TARGET2' 15-register-rac.txt
+  [[ -z $(find . -type f -perm /111 -print -quit) ]]
+ )
+done
 grep -Fq "restore standby controlfile from 'latest_handle'" generated/control.rman
 grep -Fq 'SBT_LIBRARY=/tmp/unconfigured/lib/libra.so' generated/control.rman
 grep -Fq 'RA_WALLET=location=file:/tmp/unconfigured/wallet credential_alias=unused.invalid' generated/control.rman

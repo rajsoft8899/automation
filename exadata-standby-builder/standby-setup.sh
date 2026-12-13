@@ -100,7 +100,111 @@ configure_rac(){
  [[ ! -e $previous/rac.started ]] || die "RAC transition already attempted. Inspect logs and resources before manual recovery."
  asm_local ls "$dir/" > asm-existing.txt
  if awk -v sp="${sp##*/}" -v pw="${pw##*/}" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(sp)||toupper($i)==toupper(pw)) found=1} END {exit !found}' asm-existing.txt; then die "ASM alias already exists"; fi
+ verify_restore_sql | sql
+ sql <<SQL > inherited-members.txt
+$guard
+select member from v\$logfile;
+SQL
+ local member
+ while IFS= read -r member; do
+  [[ -n $member ]] || continue
+  [[ $member =~ ^\+[A-Za-z0-9_./-]+$ ]] || die "Unexpected ASM path"
+  asm_local ls "$member" > member-check
+  [[ -s member-check ]] || die "Missing ASM member $member"
+ done < inherited-members.txt
+ # Only add missing standby groups. Never drop, clear or reuse a log.
+ add_srl_sql | sql
+ printf '%s\n' "$run" > "$previous/rac.started"
+ asm_local pwcopy "$ORACLE_HOME/dbs/orapw$ORACLE_SID" "$pw"
+ asm_local ls "$pw"
  sql <<SQL
+$guard
+create spfile='$sp' from pfile='$previous/rac.ora.review';
+SQL
+ asm_local ls "$sp"
+ sql <<SQL
+$guard
+shutdown immediate
+SQL
+ # Preserve the temporary SPFILE for recovery. Never start the peer.
+ cfg="$ORACLE_HOME/dbs/spfile$ORACLE_SID.ora"
+ [[ -f $cfg && ! -L $cfg && ! -e $cfg.pre-rac ]] || die "Review local SPFILE"
+ mv -n -- "$cfg" "$cfg.pre-rac"
+ [[ ! -e $cfg ]] || die "Local SPFILE still present"
+ "$srv" add database -db "$NEW_UNIQUE" -dbname "$db" -oraclehome "$ORACLE_HOME" -dbtype RAC -role PHYSICAL_STANDBY -startoption MOUNT -policy MANUAL -spfile "$sp" -pwfile "$pw" -acfspath /u05
+ "$srv" add instance -db "$NEW_UNIQUE" -instance "$ORACLE_SID" -node "$ACTIVE_NODE"
+ "$srv" add instance -db "$NEW_UNIQUE" -instance "$PEER_SID" -node "$PEER_NODE"
+ "$srv" start instance -db "$NEW_UNIQUE" -instance "$ORACLE_SID" -startoption MOUNT
+ verify_layout
+ echo "RAC mounted. Run finish for the final local checks."
+}
+
+# Shared SQL for the automated run and the manual runbook.
+set_standby_guard(){
+guard="declare n number;
+begin
+select count(*) into n from v\$database where dbid=$EXPECTED_DBID and upper(db_unique_name)='${NEW_UNIQUE^^}' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
+if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v\$instance where upper(instance_name)='${ORACLE_SID^^}';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
+end;
+/"
+}
+verify_rac_sql(){
+ cat <<SQL
+$guard
+declare n number;
+begin
+ select count(*) into n from gv\$instance;
+ if n<>1 then raise_application_error(-20201,'Expected one running standby RAC instance'); end if;
+ select count(*) into n from v\$instance where upper(instance_name)='${ORACLE_SID^^}' and parallel='YES';
+ if n<>1 then raise_application_error(-20202,'Wrong SID or RAC disabled'); end if;
+ select count(*) into n from v\$parameter where (name='cluster_database' and value='TRUE')
+ or (name='spfile' and substr(value,1,1)='+');
+ if n<>2 then raise_application_error(-20203,'Require RAC with shared ASM SPFILE'); end if;
+end;
+/
+SQL
+}
+verify_storage_sql(){
+ cat <<SQL
+$guard
+select name,status from v\$controlfile;
+select group#,type,status,member from v\$logfile order by group#;
+select thread#,count(*),min(bytes) from v\$standby_log group by thread#;
+select con_id,status,wallet_type,wrl_parameter from v\$encryption_wallet;
+declare
+ n number;
+ m number;
+begin
+ select count(*) into n from v\$controlfile;
+ select count(distinct upper(substr(name,1,instr(name,'/')-1))) into m from v\$controlfile
+ where upper(regexp_substr(name,'[^/]+',1,2))=upper('$NEW_UNIQUE')
+ and upper(substr(name,1,instr(name,'/')-1)) in ('$DATA','$FRA') and status is null;
+ if n<>2 or m<>2 then raise_application_error(-20101,'Control files must span DATA and RECO'); end if;
+ select count(*) into n from v\$datafile_header where error is not null or name is null or instr(upper(name),upper('$DATA/$NEW_UNIQUE/'))<>1;
+ if n>0 then raise_application_error(-20102,'Check restored datafiles'); end if;
+ select count(*) into n from v\$encryption_wallet where con_id in (0,1) and status in ('OPEN','OPEN_UNKNOWN_MASTER_KEY_STATUS') and wallet_type='AUTOLOGIN';
+ if n=0 then raise_application_error(-20103,'Check root TDE auto-login'); end if;
+ select count(distinct thread#) into n from v\$log where thread#>0;
+ if n<>2 then raise_application_error(-20104,'Expected two online threads'); end if;
+ for t in (select thread# th,count(*) cnt,max(bytes) sz from v\$log group by thread#) loop
+  select count(*) into n from v\$standby_log where thread#=t.th and bytes>=t.sz;
+  if n<t.cnt+1 then raise_application_error(-20105,'Insufficient standby logs for thread '||t.th); end if;
+ end loop;
+ for g in (select group# id,'ONLINE' typ from v\$log union all select group#,'STANDBY' from v\$standby_log) loop
+  select count(*),count(distinct case when status is null and
+   (instr(upper(member),upper('$DATA/$NEW_UNIQUE/'))=1 or instr(upper(member),upper('$FRA/$NEW_UNIQUE/'))=1)
+   then upper(substr(member,1,instr(member,'/')-1)) end)
+   into n,m from v\$logfile where group#=g.id and type=g.typ;
+  if n<>2 or m<>2 then raise_application_error(-20106,'Check both ASM members for group '||g.id); end if;
+ end loop;
+end;
+/
+SQL
+}
+verify_restore_sql(){
+ cat <<SQL
 $guard
 declare n number;
 begin
@@ -126,19 +230,9 @@ begin
 end;
 /
 SQL
- sql <<SQL > inherited-members.txt
-$guard
-select member from v\$logfile;
-SQL
- local member
- while IFS= read -r member; do
-  [[ -n $member ]] || continue
-  [[ $member =~ ^\+[A-Za-z0-9_./-]+$ ]] || die "Unexpected ASM path"
-  asm_local ls "$member" > member-check
-  [[ -s member-check ]] || die "Missing ASM member $member"
- done < inherited-members.txt
- # Only add missing standby groups. Never drop, clear or reuse a log.
- sql <<SQL
+}
+add_srl_sql(){
+ cat <<SQL
 $guard
 declare n number;
 begin
@@ -151,27 +245,4 @@ begin
 end;
 /
 SQL
- printf '%s\n' "$run" > "$previous/rac.started"
- asm_local pwcopy "$ORACLE_HOME/dbs/orapw$ORACLE_SID" "$pw"
- asm_local ls "$pw"
- sql <<SQL
-$guard
-create spfile='$sp' from pfile='$previous/rac.ora.review';
-SQL
- asm_local ls "$sp"
- sql <<SQL
-$guard
-shutdown immediate
-SQL
- # Preserve the temporary SPFILE for recovery. Never start the peer.
- cfg="$ORACLE_HOME/dbs/spfile$ORACLE_SID.ora"
- [[ -f $cfg && ! -L $cfg && ! -e $cfg.pre-rac ]] || die "Review local SPFILE"
- mv -n -- "$cfg" "$cfg.pre-rac"
- [[ ! -e $cfg ]] || die "Local SPFILE still present"
- "$srv" add database -db "$NEW_UNIQUE" -dbname "$db" -oraclehome "$ORACLE_HOME" -dbtype RAC -role PHYSICAL_STANDBY -startoption MOUNT -policy MANUAL -spfile "$sp" -pwfile "$pw" -acfspath /u05
- "$srv" add instance -db "$NEW_UNIQUE" -instance "$ORACLE_SID" -node "$ACTIVE_NODE"
- "$srv" add instance -db "$NEW_UNIQUE" -instance "$PEER_SID" -node "$PEER_NODE"
- "$srv" start instance -db "$NEW_UNIQUE" -instance "$ORACLE_SID" -startoption MOUNT
- verify_layout
- echo "RAC mounted. Run finish for the final local checks."
 }

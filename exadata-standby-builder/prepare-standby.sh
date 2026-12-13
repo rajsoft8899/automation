@@ -136,7 +136,7 @@ SQL
  resolve_dr1_settings
  sha256sum source.txt dr1.config dr1.status > collected.sha256
  cp "$engine" "$bundle/standby-engine.sh"
- cp "$tool_dir/standby-setup.sh" "$bundle/"
+ cp "$tool_dir/standby-setup.sh" "$tool_dir/standby-manual.sh" "$bundle/"
  ORACLE_HOME=$target_home; ORACLE_SID=$target_sid
  export PATH=/usr/bin:/bin
  unset LD_LIBRARY_PATH
@@ -172,14 +172,7 @@ cd "$run"
 if [[ $mode != generate ]]; then exec > >(tee -a engine.log) 2>&1; fi
 
 sql(){ { echo "$header"; cat; echo 'exit success'; } | sqlplus -L -s / as sysdba; }
-guard="declare n number;
-begin
-select count(*) into n from v\$database where dbid=$EXPECTED_DBID and upper(db_unique_name)='${NEW_UNIQUE^^}' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
-if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
-select count(*) into n from v\$instance where upper(instance_name)='${ORACLE_SID^^}';
-if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
-end;
-/"
+set_standby_guard
 check_target_rac(){
  "$ORACLE_HOME/bin/srvctl" config database -db "$NEW_UNIQUE" > target.config
  "$ORACLE_HOME/bin/srvctl" status database -db "$NEW_UNIQUE" > target.status
@@ -188,55 +181,8 @@ check_target_rac(){
 }
 verify_layout(){
  check_target_rac
- sql <<SQL
-$guard
-declare n number;
-begin
- select count(*) into n from gv\$instance;
- if n<>1 then raise_application_error(-20201,'Expected one running standby RAC instance'); end if;
- select count(*) into n from v\$instance where upper(instance_name)='${ORACLE_SID^^}' and parallel='YES';
- if n<>1 then raise_application_error(-20202,'Wrong SID or RAC disabled'); end if;
- select count(*) into n from v\$parameter where (name='cluster_database' and value='TRUE')
- or (name='spfile' and substr(value,1,1)='+');
- if n<>2 then raise_application_error(-20203,'Require RAC with shared ASM SPFILE'); end if;
-end;
-/
-SQL
- sql <<SQL
-$guard
-select name,status from v\$controlfile;
-select group#,type,status,member from v\$logfile order by group#;
-select thread#,count(*),min(bytes) from v\$standby_log group by thread#;
-select con_id,status,wallet_type,wrl_parameter from v\$encryption_wallet;
-declare
- n number;
- m number;
-begin
- select count(*) into n from v\$controlfile;
- select count(distinct upper(substr(name,1,instr(name,'/')-1))) into m from v\$controlfile
- where upper(regexp_substr(name,'[^/]+',1,2))=upper('$NEW_UNIQUE')
- and upper(substr(name,1,instr(name,'/')-1)) in ('$DATA','$FRA') and status is null;
- if n<>2 or m<>2 then raise_application_error(-20101,'Control files must span DATA and RECO'); end if;
- select count(*) into n from v\$datafile_header where error is not null or name is null or instr(upper(name),upper('$DATA/$NEW_UNIQUE/'))<>1;
- if n>0 then raise_application_error(-20102,'Check restored datafiles'); end if;
- select count(*) into n from v\$encryption_wallet where con_id in (0,1) and status in ('OPEN','OPEN_UNKNOWN_MASTER_KEY_STATUS') and wallet_type='AUTOLOGIN';
- if n=0 then raise_application_error(-20103,'Check root TDE auto-login'); end if;
- select count(distinct thread#) into n from v\$log where thread#>0;
- if n<>2 then raise_application_error(-20104,'Expected two online threads'); end if;
- for t in (select thread# th,count(*) cnt,max(bytes) sz from v\$log group by thread#) loop
-  select count(*) into n from v\$standby_log where thread#=t.th and bytes>=t.sz;
-  if n<t.cnt+1 then raise_application_error(-20105,'Insufficient standby logs for thread '||t.th); end if;
- end loop;
- for g in (select group# id,'ONLINE' typ from v\$log union all select group#,'STANDBY' from v\$standby_log) loop
-  select count(*),count(distinct case when status is null and
-   (instr(upper(member),upper('$DATA/$NEW_UNIQUE/'))=1 or instr(upper(member),upper('$FRA/$NEW_UNIQUE/'))=1)
-   then upper(substr(member,1,instr(member,'/')-1)) end)
-   into n,m from v\$logfile where group#=g.id and type=g.typ;
-  if n<>2 or m<>2 then raise_application_error(-20106,'Check both ASM members for group '||g.id); end if;
- end loop;
-end;
-/
-SQL
+ verify_rac_sql | sql
+ verify_storage_sql | sql
  sql <<SQL > asm-files
 $guard
 select name from v\$controlfile union all select member from v\$logfile;
@@ -492,6 +438,7 @@ cd "$(dirname "$0")"
 sha256sum --check --quiet manifest.sha256
 source ./standby-site.sh
 case ${1:-help} in
+ generate) exec bash ./standby-manual.sh ;;
  stage|rac) exec bash ./standby-engine.sh "$1" ./standby-site.sh ./snapshot "${2:-}" ;;
  apply)
   [[ ${2:-} == TRANSPORT-READY ]] || { echo "Stopped: direct transport must be confirmed first" >&2; exit 2; }
@@ -505,6 +452,8 @@ DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
    bash build-standby.sh stage /absolute/protected/directory
    Provide DR1 ewallet.p12, cwallet.sso and orapw separately. Keep RA credentials local.
 2. bash build-standby.sh plan
+   bash build-standby.sh generate   (write numbered review files only)
+   Choose manual execution OR continue with the automated steps below.
 3. bash build-standby.sh build   (creates files and restores the database; do not repeat)
 4. Review rac.ora.review, reconcile inherited redo paths and tempfiles. Leave the
    restored instance mounted. Run bash build-standby.sh rac CONFIGURE-RAC
@@ -523,7 +472,7 @@ RUNNER
  bash -n "$bundle/build-standby.sh"
  chmod 700 "$bundle/build-standby.sh"
  cd "$bundle"
- sha256sum standby-engine.sh standby-setup.sh standby-site.sh build-standby.sh snapshot/* generated/* > manifest.sha256
+ sha256sum standby-engine.sh standby-setup.sh standby-manual.sh standby-site.sh build-standby.sh snapshot/* generated/* > manifest.sha256
  cd "$tool_dir"
  tar -czf "$bundle.tar.gz" -- "${bundle##*/}"
  tar -tzf "$bundle.tar.gz" >/dev/null
