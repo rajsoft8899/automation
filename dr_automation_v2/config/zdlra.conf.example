@@ -1,0 +1,3 @@
+# Copy to zdlra.conf. Configure external authentication separately.
+CATALOG_ALIAS=ZDLRA_CATALOG
+# SBT settings are not yet consumed by this scaffold.
