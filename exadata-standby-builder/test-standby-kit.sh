@@ -57,6 +57,8 @@ RACPARAM|DEMO1|thread|1
 RACPARAM|DEMO2|thread|2
 RACPARAM|DEMO1|undo_tablespace|UNDO1
 RACPARAM|DEMO2|undo_tablespace|UNDO2
+DF|1|800|104857600
+BYTES|104857600
 ORL|1|3|104857600
 ORL|2|3|104857600
 DONE
@@ -80,7 +82,15 @@ bash build-standby.sh help
 grep -Fxq "TARGET2.undo_tablespace='UNDO2'" generated/instance.ora
 grep -Fxq "*.db_create_online_log_dest_2='+RECO'" generated/init.ora
 grep -Fxq "set dbid 12345;" generated/control.rman
-[[ ! -e generated/primary.sql ]]
+[[ -s generated/handoff.txt && -s generated/datafile-inventory.txt ]]
+[[ ! -e generated/primary.sql && ! -e generated/primary-dba-review.txt ]]
+if grep -Eiq 'fal_server|service[[:space:]]*=' generated/init.ora; then exit 1; fi
+if grep -Eiq 'connect[[:space:]]|from service|@DEMO_MAIN' generated/*.rman; then exit 1; fi
+if bash build-standby.sh apply > rejected.log 2>&1; then exit 1; fi
+grep -Fq "direct transport must be confirmed" rejected.log
+sed -n '/^cat > primary-dba-review.txt <<EOF$/,/^EOF$/p' standby-engine.sh | sed '1d;$d' > review.test
+[[ -s review.test ]]
+if grep -v '^--' review.test; then exit 1; fi
 echo "tamper" >> generated/restore.rman
 if bash build-standby.sh help >/dev/null 2>&1; then echo "Checksum failure was missed"; exit 1; fi
 echo "PASS: fixture kit generation, extraction, parameter mapping and checksum rejection"

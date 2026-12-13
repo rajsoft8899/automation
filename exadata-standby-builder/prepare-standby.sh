@@ -13,7 +13,7 @@ mode=${1:-plan}
 case $mode in collect|plan|build|finish|apply|status) ;; *) die "collect | plan | build | finish | apply | status";; esac
 fingerprint=$(sha256sum < "${2:-$tool_dir/standby-site.sh}")
 source "${2:-$tool_dir/standby-site.sh}"
-unset TWO_TASK LOCAL ORACLE_PDB_SID SQLPATH ORACLE_PATH
+unset TWO_TASK LOCAL ORACLE_PDB_SID SQLPATH ORACLE_PATH ORACLE_UNQNAME
 export ORACLE_HOME ORACLE_SID PATH="$ORACLE_HOME/bin:/usr/bin:/bin" LD_LIBRARY_PATH="$ORACLE_HOME/lib"
 export LC_ALL=C NLS_LANG=AMERICAN_AMERICA.AL32UTF8
 [[ $ACTIVE_NODE =~ ^[a-zA-Z0-9_.-]+$ && $PEER_NODE =~ ^[a-zA-Z0-9_.-]+$ && $ACTIVE_NODE != "$PEER_NODE" && ${PEER_SID^^} != ${ORACLE_SID^^} ]] || die "Check RAC mapping"
@@ -28,6 +28,7 @@ done
 [[ $DATA =~ ^\+[A-Z][A-Z0-9_]*$ && $FRA =~ ^\+[A-Z][A-Z0-9_]*$ && $DATA != "$FRA" ]] || die "Two different ASM groups required"
 header='whenever oserror exit failure
 whenever sqlerror exit failure
+set define off
 set pages 0 feedback off heading off verify off echo off lines 32767 trimspool on tab off'
 check_rac(){
  local prefix=$1
@@ -72,12 +73,25 @@ if [[ $mode == collect ]]; then
  cd "$snapshot"
  "$SOURCE_HOME/bin/sqlplus" -L -s / as sysdba > source.txt <<SQL
 $header
+declare n number;
+begin
+ select count(*) into n from v\$database d cross join v\$instance i
+ where d.database_role='PHYSICAL STANDBY' and upper(d.db_unique_name)='${SOURCE_UNIQUE^^}'
+ and upper(i.instance_name)='${SOURCE_SID^^}';
+ if n<>1 then raise_application_error(-20010,'Discovery requires configured DR1 physical standby'); end if;
+end;
+/
 select 'ID|'||dbid||'|'||name||'|'||upper(db_unique_name)||'|'||database_role||'|'||cdb||'|'||resetlogs_change# from v\$database;
 select 'RUNNING|'||instance_name||'|'||host_name||'|'||instance_number from gv\$instance;
 select 'RACPARAM|'||sid||'|'||name||'|'||value from v\$spparameter where isspecified='TRUE' and name in ('instance_number','thread','undo_tablespace');
 select 'VERSION|'||version_full from v\$instance;
 select 'P|'||name||'|'||value from v\$parameter where name in
 ('cluster_database','dg_broker_start','compatible','db_block_size','db_files','processes','sga_target','sga_max_size','pga_aggregate_target','pga_aggregate_limit','memory_target','memory_max_target','undo_tablespace','remote_login_passwordfile','db_domain','log_archive_config','db_cache_size','shared_pool_size','large_pool_size','java_pool_size','streams_pool_size','use_large_pages','open_cursors','audit_trail','parallel_max_servers','undo_retention','enable_pluggable_database');
+select 'DF|'||file#||'|'||creation_change#||'|'||bytes from v\$datafile;
+select 'TF|'||file#||'|'||bytes from v\$tempfile;
+select 'RECOVERY|'||current_scn||'|'||controlfile_change# from v\$database;
+select 'APPLIED|'||thread#||'|'||max(sequence#) from v\$archived_log where applied='YES' and resetlogs_change#=(select resetlogs_change# from v\$database) group by thread#;
+select 'GAP|'||thread#||'|'||low_sequence#||'|'||high_sequence# from v\$archive_gap;
 select 'FILE|'||name from v\$datafile union all select 'FILE|'||member from v\$logfile union all select 'FILE|'||name from v\$tempfile;
 select 'DEST|'||dest_id||'|'||status||'|'||db_unique_name from v\$archive_dest where status<>'INACTIVE';
 select 'ORL|'||thread#||'|'||count(*)||'|'||max(bytes) from v\$log group by thread#;
@@ -143,6 +157,8 @@ guard="declare n number;
 begin
 select count(*) into n from v\$database where dbid=$EXPECTED_DBID and upper(db_unique_name)='${NEW_UNIQUE^^}' and database_role='PHYSICAL STANDBY' and open_mode='MOUNTED';
 if n<>1 then raise_application_error(-20001,'Unexpected target'); end if;
+select count(*) into n from v\$instance where upper(instance_name)='${ORACLE_SID^^}';
+if n<>1 then raise_application_error(-20011,'Wrong local instance'); end if;
 end;
 /"
 check_target_rac(){
@@ -223,7 +239,7 @@ check_marker(){
  previous=""
  previous=$(cat "$base/restored")
  [[ $previous == "$base"/run.* && $(cat "$previous/config.sha") == "$fingerprint" ]] || die "Missing restore or changed configuration"
- [[ $mode == apply ]] || cmp "$previous/collected.sha256" collected.sha256 || die "Use original build snapshot"
+ cmp "$previous/collected.sha256" "$snapshot/collected.sha256" || die "Use original build snapshot"
  [[ $mode == apply ]] || cmp "$previous/source-orl" source-orl || die "Source thread layout changed"
 }
 finish_build(){
@@ -233,65 +249,75 @@ finish_build(){
 $guard
 alter system set standby_file_management=AUTO scope=both sid='*';
 SQL
-echo "DBA only: review and run the following on $PRIMARY_UNIQUE after checking the slot and DR2 readiness. Saved as $run/primary.sql"
-cat > primary.sql <<EOF
+echo "DR2 verified. Stop here for an unchanged primary. Optional DBA reference only."
+cat > primary-dba-review.txt <<EOF
+-- No primary work is performed. If transport already exists, skip all changes.
+-- Optional future change only under separate DBA authorization.
 -- Manual SQL*Plus session on $PRIMARY_UNIQUE as SYSDBA, CDB root if applicable.
-whenever sqlerror exit failure
-whenever oserror exit failure
-set define off
-select db_unique_name,database_role,dbid from v\$database;
-select dest_id,status,destination,error from v\$archive_dest where status <> 'INACTIVE';
-show parameter log_archive_config
-declare
-  n number;
-  cfg varchar2(4000);
-begin
-  select count(*) into n from v\$database where database_role='PRIMARY'
-    and open_mode='READ WRITE' and upper(db_unique_name)='${PRIMARY_UNIQUE^^}'
-    and dbid=$dbid and resetlogs_change#=$incarnation;
-  if n<>1 then raise_application_error(-20001,'Wrong primary or incarnation'); end if;
-  select count(*) into n from gv\$instance where status='OPEN';
-  if n<>2 then raise_application_error(-20005,'Need both primary RAC instances open'); end if;
-  select count(*) into n from gv\$parameter where
-    (name='dg_broker_start' and value='TRUE')
-    or (name='cluster_database' and value<>'TRUE')
-    or (name='log_archive_config' and (value is null or upper(replace(value,' ','')) not in ('$dg','DG_CONFIG=($members)')))
-    or (name='spfile' and value is null)
-    or (name='log_archive_dest_$PRIMARY_DEST' and value is not null)
-    or (name like 'log_archive_dest_%' and instr(upper(replace(value,' ','')),'DB_UNIQUE_NAME=${NEW_UNIQUE^^}')>0);
-  if n>0 then raise_application_error(-20002,'Check broker, RAC, SPFILE or existing destinations'); end if;
-  select count(*) into n from v\$spparameter where isspecified='TRUE'
-    and (name in ('log_archive_dest_$PRIMARY_DEST','log_archive_dest_state_$PRIMARY_DEST')
-         or (name='log_archive_config' and (sid<>'*' or upper(replace(value,' ','')) not in ('$dg','DG_CONFIG=($members)'))));
-  if n>0 then raise_application_error(-20003,'Destination slot reserved in SPFILE'); end if;
-  select upper(replace(value,' ','')) into cfg from v\$parameter where name='log_archive_config';
-  if cfg is null or cfg not in ('$dg', 'DG_CONFIG=($members)') then
-    raise_application_error(-20004,'Membership differs. Reconcile all members manually.');
-  end if;
-end;
-/
-alter system set log_archive_config='DG_CONFIG=($members)' scope=both sid='*';
-alter system set log_archive_dest_state_$PRIMARY_DEST=DEFER scope=both sid='*';
-alter system set log_archive_dest_$PRIMARY_DEST='SERVICE=$DR2_TNS ASYNC NOAFFIRM VALID_FOR=(ONLINE_LOGFILE,PRIMARY_ROLE) DB_UNIQUE_NAME=$NEW_UNIQUE' scope=both sid='*';
-alter system set log_archive_dest_state_$PRIMARY_DEST=ENABLE scope=both sid='*';
-select inst_id,dest_id,status,db_unique_name,error from gv\$archive_dest where dest_id=$PRIMARY_DEST;
+-- whenever sqlerror exit failure
+-- whenever oserror exit failure
+-- set define off
+-- select db_unique_name,database_role,dbid from v\$database;
+-- select dest_id,status,destination,error from v\$archive_dest where status <> 'INACTIVE';
+-- show parameter log_archive_config
+-- declare
+--   n number;
+--   cfg varchar2(4000);
+-- begin
+--   select count(*) into n from v\$database where database_role='PRIMARY'
+--     and open_mode='READ WRITE' and upper(db_unique_name)='${PRIMARY_UNIQUE^^}'
+--     and dbid=$dbid and resetlogs_change#=$incarnation;
+--   if n<>1 then raise_application_error(-20001,'Wrong primary or incarnation'); end if;
+--   select count(*) into n from gv\$instance where status='OPEN';
+--   if n<>2 then raise_application_error(-20005,'Need both primary RAC instances open'); end if;
+--   select count(*) into n from gv\$parameter where
+--     (name='dg_broker_start' and value='TRUE')
+--     or (name='cluster_database' and value<>'TRUE')
+--     or (name='log_archive_config' and (value is null or upper(replace(value,' ','')) not in ('$dg','DG_CONFIG=($members)')))
+--     or (name='spfile' and value is null)
+--     or (name='log_archive_dest_$PRIMARY_DEST' and value is not null)
+--     or (name like 'log_archive_dest_%' and instr(upper(replace(value,' ','')),'DB_UNIQUE_NAME=${NEW_UNIQUE^^}')>0);
+--   if n>0 then raise_application_error(-20002,'Check broker, RAC, SPFILE or existing destinations'); end if;
+--   select count(*) into n from v\$spparameter where isspecified='TRUE'
+--     and (name in ('log_archive_dest_$PRIMARY_DEST','log_archive_dest_state_$PRIMARY_DEST')
+--          or (name='log_archive_config' and (sid<>'*' or upper(replace(value,' ','')) not in ('$dg','DG_CONFIG=($members)'))));
+--   if n>0 then raise_application_error(-20003,'Destination slot reserved in SPFILE'); end if;
+--   select upper(replace(value,' ','')) into cfg from v\$parameter where name='log_archive_config';
+--   if cfg is null or cfg not in ('$dg', 'DG_CONFIG=($members)') then
+--     raise_application_error(-20004,'Membership differs. Reconcile all members manually.');
+--   end if;
+-- end;
+-- /
+-- alter system set log_archive_config='DG_CONFIG=($members)' scope=both sid='*';
+-- alter system set log_archive_dest_state_$PRIMARY_DEST=DEFER scope=both sid='*';
+-- alter system set log_archive_dest_$PRIMARY_DEST='SERVICE=$DR2_TNS ASYNC NOAFFIRM VALID_FOR=(ONLINE_LOGFILE,PRIMARY_ROLE) DB_UNIQUE_NAME=$NEW_UNIQUE' scope=both sid='*';
+-- alter system set log_archive_dest_state_$PRIMARY_DEST=ENABLE scope=both sid='*';
+-- select inst_id,dest_id,status,db_unique_name,error from gv\$archive_dest where dest_id=$PRIMARY_DEST;
 EOF
-cat primary.sql
+cat primary-dba-review.txt
+printf '%s\n' "$previous" > "$base/verified"
+echo "DBA reference: $run/primary-dba-review.txt"
 
 }
+if [[ $mode == apply && ${4:-} != TRANSPORT-READY ]]; then die "Supply TRANSPORT-READY only after verifying direct transport"; fi
 if [[ $mode == apply || $mode == status ]]; then
  if [[ $mode == status ]]; then check_target_rac; fi
  if [[ $mode == apply ]]; then
   check_marker
+  [[ -f $base/verified && $(cat "$base/verified") == "$previous" ]] || die "Run finish successfully for this restore first"
   verify_layout
   sql <<SQL
 $guard
 declare n number;
 begin
-select count(*) into n from v\$datafile_header where error is not null or fuzzy='YES' and checkpoint_change# is null;
+select count(*) into n from v\$datafile_header where error is not null or checkpoint_change# is null;
 if n>0 then raise_application_error(-20003,'Check datafiles'); end if;
+select count(*) into n from v\$parameter where name='fal_server' and value is not null and upper(value)<>'${PRIMARY_TNS^^}';
+if n<>0 then raise_application_error(-20012,'Unexpected FAL server'); end if;
 select count(*) into n from v\$managed_standby where process like 'MRP%';
-if n=0 then execute immediate 'alter database recover managed standby database disconnect from session'; end if;
+if n=0 then
+ execute immediate 'alter system set fal_server=''$PRIMARY_TNS'' scope=both sid=''*''';
+ execute immediate 'alter database recover managed standby database disconnect from session'; end if;
 end;
 /
 SQL
@@ -355,6 +381,7 @@ members=${BASH_REMATCH[1]}
 [[ $PRIMARY_DEST =~ ^([2-9]|10)$ && ${PRIMARY_UNIQUE^^} != "$src" && ${PRIMARY_UNIQUE^^} != "${NEW_UNIQUE^^}" && ,$members, == *",${PRIMARY_UNIQUE^^},"* ]] || die "Check primary identity and destination slot"
 [[ ,$members, == *",$src,"* ]] || die "Source missing from DG_CONFIG"
 [[ ,$members, == *",${NEW_UNIQUE^^},"* ]] || members+=",$NEW_UNIQUE"
+grep '^DF|' source.txt > datafile-inventory.txt || die "Missing datafile inventory"
 grep '^ORL|' source.txt | sort > source-orl
 echo "$fingerprint" > config.sha
 while IFS='|' read -r tag thread groups bytes; do
@@ -367,6 +394,7 @@ done < source-orl > redo-plan.txt
 cat redo-plan.txt
 if [[ $mode == finish ]]; then finish_build; exit; fi
 if [[ $mode == build ]]; then
+ [[ ! -e $base/restored ]] || die "Existing restore record. Review before attempting a fresh build."
  [[ ${4:-} == "BUILD-$NEW_UNIQUE-$dbid" && $CF_HANDLE != REPLACE_ME ]] || die "Need real handle and BUILD-$NEW_UNIQUE-$dbid"
  [[ -r $RA_LIB && -r $RA_WALLET/cwallet.sso && -s $ORACLE_HOME/dbs/orapw$ORACLE_SID ]] || die "Missing RA module, wallet or password file"
  for f in "$ORACLE_HOME/dbs/"{spfile$ORACLE_SID.ora,init$ORACLE_SID.ora,spfile.ora}; do
@@ -391,7 +419,6 @@ cat > init.ora <<EOF
 *.audit_file_dest='$TARGET_ADMIN/$NEW_UNIQUE/adump'
 *.log_archive_config='DG_CONFIG=($members)'
 *.log_archive_dest_1='LOCATION=USE_DB_RECOVERY_FILE_DEST VALID_FOR=(ALL_LOGFILES,ALL_ROLES) DB_UNIQUE_NAME=$NEW_UNIQUE'
-*.fal_server='$PRIMARY_TNS'
 *.standby_file_management='MANUAL'
 *.dg_broker_start=FALSE
 EOF
@@ -420,6 +447,16 @@ for action in preview restore; do
  } > "$action.rman"
 done
 if [[ $mode == generate ]]; then
+ cat > handoff.txt <<EOF
+Source $src ($SOURCE_HOST / $SOURCE_SID), DBID $dbid, resetlogs SCN $incarnation
+Target $NEW_UNIQUE on $TARGET_HOST, active $ORACLE_SID and offline $PEER_SID
+Shared ASM $DATA and $FRA. Shared TDE directory $wallet/tde
+Review source.txt for wallet status, redo sizes, control paths and archive gaps.
+Datafile bytes at snapshot: $(awk -F'|' '$1=="BYTES"{print $2}' source.txt)
+Keep the archive private. No keys, password files or backup pieces are included.
+Confirm the standby control file handle, SBT access, archive coverage and free space.
+No primary endpoint is used by collect, plan, build or finish.
+EOF
  cat > "$bundle/build-standby.sh" <<'RUNNER'
 #!/usr/bin/env bash
 set -Eeuo pipefail
@@ -428,7 +465,10 @@ cd "$(dirname "$0")"
 sha256sum --check --quiet manifest.sha256
 source ./standby-site.sh
 case ${1:-help} in
- plan|finish|apply|status) exec bash ./standby-engine.sh "$1" ./standby-site.sh ./snapshot ;;
+ apply)
+  [[ ${2:-} == TRANSPORT-READY ]] || { echo "Stopped: direct transport must be confirmed first" >&2; exit 2; }
+  exec bash ./standby-engine.sh apply ./standby-site.sh ./snapshot "$2" ;;
+ plan|finish|status) exec bash ./standby-engine.sh "$1" ./standby-site.sh ./snapshot ;;
  build) exec bash ./standby-engine.sh build ./standby-site.sh ./snapshot "BUILD-$NEW_UNIQUE-$EXPECTED_DBID" ;;
  help) cat <<INFO
 DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
@@ -441,9 +481,11 @@ DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
 4. Review the printed build directory and rac.ora.review. Reconcile inherited redo
    paths and tempfiles. Stop temporary instance. Use reviewed shared-files.review
    and clusterware.review with the DBA to configure RAC. Mount only $ORACLE_SID.
-5. bash build-standby.sh finish  (checks the layout and prints manual primary SQL)
-6. DBA reviews and executes primary.sql once on the primary, checks both destinations.
-7. bash build-standby.sh apply
+5. bash build-standby.sh finish  (checks DR2 and prints commented DBA notes)
+6. STOP for a build with no primary changes. Without existing direct transport,
+   DR2 will not stay synchronized. No transport change is authorized by this kit.
+7. Only after verifying transport, use bash build-standby.sh apply TRANSPORT-READY
+   to enable gap requests and recovery on DR2. This can contact the primary.
 8. bash build-standby.sh status
 INFO
  ;;
@@ -465,8 +507,18 @@ for artifact in instance.ora init.ora control.rman preview.rman restore.rman clu
  cmp "$tool_dir/generated/$artifact" "$artifact" || die "Generated plan differs: $artifact"
 done
 echo "Review source.txt, init.ora, and *.rman"
-[[ $mode == build ]] || exit 0
 [[ -x $GRID_HOME/bin/asmcmd && -n $ASM_SID ]] || die "Check ASM environment"
+"$ORACLE_HOME/bin/srvctl" config database > registered.txt
+for reserved in "$NEW_UNIQUE" "$PRIMARY_UNIQUE" "$SOURCE_UNIQUE"; do
+ if grep -ixFq "$reserved" registered.txt; then die "Target cluster already hosts $reserved"; fi
+done
+[[ -r $RA_LIB && -r $RA_WALLET/cwallet.sso && -s $ORACLE_HOME/dbs/orapw$ORACLE_SID ]] || die "Missing RA module, wallet or password file"
+ORACLE_HOME="$GRID_HOME" ORACLE_SID="$ASM_SID" LD_LIBRARY_PATH="$GRID_HOME/lib" "$GRID_HOME/bin/asmcmd" lsdg > disk-groups.txt
+cat disk-groups.txt
+for group in "$DATA" "$FRA"; do
+ awk -v g="${group#+}/" '$1=="MOUNTED" && toupper($NF)==g {ok=1} END {exit !ok}' disk-groups.txt || die "ASM diskgroup unavailable: $group"
+done
+[[ $mode == build ]] || exit 0
 mkdir -p "$TARGET_ADMIN/$NEW_UNIQUE/adump"
 [[ $run =~ ^/[a-zA-Z0-9_./-]+$ ]] || die "Unsafe HOME"
 sql <<SQL
@@ -480,10 +532,14 @@ $guard
 select name,resetlogs_change#,controlfile_type from v\$database;
 SQL
 sql > mounted <<SQL
+select 'DF|'||file#||'|'||creation_change#||'|'||bytes from v\$datafile;
 select 'MATCH' from v\$database where resetlogs_change#=$incarnation and controlfile_type='STANDBY';
 select 'FILE|'||name from v\$datafile union all select 'FILE|'||member from v\$logfile union all select 'FILE|'||name from v\$tempfile;
 SQL
 grep -qx MATCH mounted || die "Wrong incarnation or controlfile type"
+grep '^DF|' mounted | cut -d'|' -f1-3 | sort > mounted.files
+grep '^DF|' source.txt | cut -d'|' -f1-3 | sort > source.files
+cmp source.files mounted.files || die "Control file datafile inventory differs from DR1"
 rman target / nocatalog cmdfile=preview.rman
 rman target / nocatalog cmdfile=restore.rman
 printf '%s\n' "$run" > "$base/restored"
