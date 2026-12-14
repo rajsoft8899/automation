@@ -1,0 +1,10 @@
+standby-*/
+DR2-*/
+import.*/
+manual-*/
+*.sso
+*.p12
+orapw*
+*.spfile
+metadata.txt.gz
+standby-site.sh
