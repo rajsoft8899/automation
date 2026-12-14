@@ -1,0 +1,10 @@
+test-site.sh
+observed.*/
+preview.*/
+DR2-*/
+DR2-*.tar.gz*
+private/
+*.log
+*.sso
+*.p12
+orapw*
