@@ -1,0 +1,19 @@
+name: Exadata standby offline tests
+on:
+  push:
+    paths:
+      - 'exadata-standby-builder/*.sh'
+      - '.github/workflows/exadata-standby-tests.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run offline fixture
+        working-directory: exadata-standby-builder
+        run: bash test-standby-kit.sh
