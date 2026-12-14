@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Offline generator smoke test. Uses only fabricated reports in a private directory.
 set -Eeuo pipefail
+trap 'echo "Fixture test failed on line $LINENO" >&2' ERR
 umask 077
 cd "$(dirname "$0")"
 bash -n prepare-standby.sh
 bash -n standby-setup.sh
+bash -n test-standby-kit.sh
 bash -n standby-manual.sh
 bash -n standby-site.example.sh
 [[ $(id -u) != 0 ]] || { echo "Use a non-root account"; exit 1; }
