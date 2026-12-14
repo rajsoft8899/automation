@@ -1,12 +1,10 @@
 # Exadata Standby Builder
 
+**Start with the [customer-site runbook](SITE-RUNBOOK.md).** Use the [release tarball](exadata-standby-builder-1.0.0-rc1.tar.gz) with its [SHA-256 sidecar](exadata-standby-builder-1.0.0-rc1.tar.gz.sha256). Regenerate any older DR2 kit.
+
 Generate an offline DR2 restore kit on the existing physical standby. Oracle 19c, administrator-managed two-node RAC, two configured instances and one running per standby, two primary threads, broker off. The program uses local OS authentication. It never logs in to the primary. No SSH, Python or internet connection is required. ZDLRA must be reachable from DR2.
 
 **Rehearsal release.** Use an isolated test cluster first. The build creates Oracle files. The RAC command stops the temporary DR2 instance, preserves its local SPFILE as .pre-rac, registers resources and starts the selected instance. No automatic rollback. Do not retry a partially completed build or RAC transition without inspecting the recorded state.
-
-## Sample manual build
-
-Review the [complete FIN_DR2 runbook](examples/FIN_DR2-sample-manual.txt) or browse the [numbered steps and reference files](examples/FIN_DR2-SAMPLE/). [Download the sample ZIP](examples/FIN_DR2-sample-steps.zip). These examples use fictional hosts, backup handles, and wallet hashes. Do not run them on a live system. Use `bash build-standby.sh generate` in the site-specific DR2 kit to create your own files.
 
 ## DR1
 
@@ -22,7 +20,7 @@ bash prepare-standby.sh collect
 - Specify DR1 host, home, active SID and unique name. DR1 needs explicit per-SID instance_number, thread and undo_tablespace settings. The collector checks the role and discovers DBID, RAC configuration, selected parameters, datafiles, recovery information, redo and control file paths.
 - Set the target hosts, SIDs, DATA and FRA (RECO) diskgroups, Grid and database homes, admin path, FRA size, channel count and service aliases. Confirm the target is a separate cluster with empty target namespaces. Reserve both SIDs and the unique name. Check ACFS and the audit directory on both nodes.
 - AUTO for RA_LIB, RA_WALLET and RA_SERVICE looks for one distinct persistent RMAN SBT configuration with SBT_LIBRARY and RA_WALLET, location=file: and credential_alias. Oracle-home-relative paths follow the target home. For job-only settings, nonstandard formats or different DR2 paths, specify all three. No raw channel strings or credential files are exported. Install the authorized Recovery Appliance module and RA credential wallet separately.
-- For CF_HANDLE=AUTO, first confirm SBT_IS_ZDLRA_ONLY=YES is true for this database. The latest available single-piece SBT standby control file in this incarnation is selected from DR1 control-file records. Mixed media requires an explicit tested handle. Review the choice in generated/handoff.txt. Local metadata cannot prove appliance availability. NOCATALOG restore needs a control file with the relevant datafile backup records. No historical archive recovery from the appliance is automated.
+- For CF_HANDLE=AUTO, first confirm SBT_IS_ZDLRA_ONLY=YES is true for this database. The latest available single-piece SBT standby control file in this incarnation is selected from DR1 control-file records. Mixed media requires an explicit tested handle. Review the choice in generated/handoff.txt. Local metadata cannot prove appliance availability. NOCATALOG restore needs a control file with the relevant datafile backup records. After finish, the archives command can preview and restore specific known sequence ranges before MRP starts.
 - Requires a standard shared auto-login FILE wallet, united mode. Local auto-login, isolated PDB keystores and external key managers are outside this workflow. The snapshot includes wallet paths and hashes. Historical key coverage and password-file currency require independent checks.
 
 Transfer the generated tar.gz through a trusted channel, verify its separately communicated checksum, and extract in a private directory. Transfer the two DR1 wallet files and the matching database password file separately using the approved secure mechanism. Never commit secrets or generated kits.
@@ -59,7 +57,7 @@ No passwords or wallet bytes are copied to the manual directory. Keep it private
 
 ### Automated alternative
 
-1. `bash build-standby.sh build` restores the standby control file and datafiles into the target diskgroups. Inspect rac.ora.review and verify actual redo and tempfile paths. Leave the exclusive instance mounted.
+1. `bash build-standby.sh build ISOLATED-ASM` restores the standby control file and datafiles into the target diskgroups. Inspect rac.ora.review and verify actual redo and tempfile paths. Leave the exclusive instance mounted.
 2. `bash build-standby.sh rac CONFIGURE-RAC` adds missing sized standby groups for both threads. Inherited groups must already have valid local DATA and RECO members. Reconcile stale groups with a DBA. No existing group is dropped or cleared. The command copies the password file into DATA via ASMCMD, creates the shared SPFILE, registers the database and both instances with MANUAL policy, mounts only the requested instance and checks the layout. Requires ASMCMD password file permissions. Review policy for site restart needs. The .review files are references, not additional steps after a successful RAC run.
 3. `bash build-standby.sh finish` verifies DR2 and prints commented DBA notes. **Stop here for no primary changes.** Without existing direct transport this is a restored standby awaiting synchronization.
 4. Only after independent verification of direct transport and redo availability, `bash build-standby.sh apply TRANSPORT-READY` enables FAL on DR2 and starts recovery. Oracle may request missing logs from the primary. Use `bash build-standby.sh status` and check both threads, fresh lag readings and no gaps.

@@ -11,7 +11,7 @@ tool_dir=$(cd "$(dirname "$0")" && pwd)
 engine=$(realpath "$0")
 source "$tool_dir/standby-setup.sh"
 mode=${1:-plan}
-case $mode in collect|stage|plan|build|rac|finish|apply|status) ;; *) die "collect | stage | plan | build | rac | finish | apply | status";; esac
+case $mode in collect|stage|plan|build|inspect|rac|finish|archives|apply|status) ;; *) die "collect | stage | plan | build | inspect | rac | finish | archives | apply | status";; esac
 fingerprint=$(sha256sum < "${2:-$tool_dir/standby-site.sh}")
 source "${2:-$tool_dir/standby-site.sh}"
 unset TWO_TASK LOCAL ORACLE_PDB_SID SQLPATH ORACLE_PATH ORACLE_UNQNAME
@@ -63,7 +63,7 @@ check_rac(){
 }
 snapshot=$(realpath -m "${3:-$tool_dir/snapshot}")
 [[ $TARGET_HOST =~ ^[A-Za-z0-9.-]+$ && $SOURCE_HOST != "$TARGET_HOST" ]] || die "Use a separate target FQDN"
-[[ $TARGET_ADMIN =~ ^(/[A-Za-z0-9_-]+)+$ && $GRID_HOME =~ ^(/[A-Za-z0-9_.-]+)+$ && $ASM_SID =~ ^\+ASM[0-9]+$ ]] || die "Check admin path and Grid settings"
+[[ $TARGET_ADMIN =~ ^(/[A-Za-z0-9_.-]+)+$ && $TARGET_ADMIN/ != */../* && $TARGET_ADMIN/ != */./* && $GRID_HOME =~ ^(/[A-Za-z0-9_.-]+)+$ && $ASM_SID =~ ^\+ASM[0-9]+$ ]] || die "Check admin path and Grid settings"
 
 if [[ $mode == collect ]]; then
  [[ $(id -u) != 0 && $(hostname -f) == "$SOURCE_HOST" ]] || die "Run as Oracle owner on active DR1 node"
@@ -205,7 +205,7 @@ check_marker(){
  previous=$(cat "$base/restored")
  [[ $previous == "$base"/run.* && $(cat "$previous/config.sha") == "$fingerprint" ]] || die "Missing restore or changed configuration"
  cmp "$previous/collected.sha256" "$snapshot/collected.sha256" || die "Use original build snapshot"
- [[ $mode == apply ]] || cmp "$previous/source-orl" source-orl || die "Source thread layout changed"
+ [[ $mode == apply || $mode == archives ]] || cmp "$previous/source-orl" source-orl || die "Source thread layout changed"
 }
 finish_build(){
  check_marker
@@ -264,6 +264,10 @@ printf '%s\n' "$previous" > "$base/verified"
 echo "DBA reference: $run/primary-dba-review.txt"
 
 }
+if [[ $mode == archives ]]; then
+ archive_range "${4:-}" "${5:-}" "${6:-}" "${7:-}"
+ exit
+fi
 if [[ $mode == apply && ${4:-} != TRANSPORT-READY ]]; then die "Supply TRANSPORT-READY only after verifying direct transport"; fi
 if [[ $mode == apply || $mode == status ]]; then
  if [[ $mode == status ]]; then check_target_rac; fi
@@ -346,6 +350,7 @@ members=${BASH_REMATCH[1]}
 [[ $PRIMARY_DEST =~ ^([2-9]|10)$ && ${PRIMARY_UNIQUE^^} != "$src" && ${PRIMARY_UNIQUE^^} != "${NEW_UNIQUE^^}" && ,$members, == *",${PRIMARY_UNIQUE^^},"* ]] || die "Check primary identity and destination slot"
 [[ ,$members, == *",$src,"* ]] || die "Source missing from DG_CONFIG"
 [[ ,$members, == *",${NEW_UNIQUE^^},"* ]] || members+=",$NEW_UNIQUE"
+awk -F'|' '$1=="TF"{print $2}' source.txt | sort -u > tempfile-ids.txt
 grep '^DF|' source.txt > datafile-inventory.txt || die "Missing datafile inventory"
 grep '^ORL|' source.txt | sort > source-orl
 echo "$fingerprint" > config.sha
@@ -357,6 +362,11 @@ while IFS='|' read -r tag thread groups bytes; do
  echo "ALTER DATABASE ADD STANDBY LOGFILE THREAD $thread ('$DATA','$FRA') SIZE $bytes;"
 done < source-orl > redo-plan.txt
 cat redo-plan.txt
+if [[ $mode == inspect ]]; then
+ check_marker
+ inspect_restored
+ exit
+fi
 if [[ $mode == stage ]]; then stage_credentials "${4:-}"; exit; fi
 if [[ $mode == rac ]]; then
  [[ ${4:-} == CONFIGURE-RAC ]] || die "Run rac CONFIGURE-RAC after reviewing DR2 paths"
@@ -364,9 +374,9 @@ if [[ $mode == rac ]]; then
  exit
 fi
 if [[ $mode == finish ]]; then finish_build; exit; fi
-if [[ $mode == build ]]; then
+if [[ $mode == build || $mode == plan ]]; then
  [[ ! -e $base/restored ]] || die "Existing restore record. Review before attempting a fresh build."
- [[ ${4:-} == "BUILD-$NEW_UNIQUE-$dbid" && $CF_HANDLE != REPLACE_ME ]] || die "Need real handle and BUILD-$NEW_UNIQUE-$dbid"
+ [[ $mode == plan || ( ${4:-} == "BUILD-$NEW_UNIQUE-$dbid" && $CF_HANDLE != REPLACE_ME ) ]] || die "Need real handle and BUILD-$NEW_UNIQUE-$dbid"
  [[ -r $RA_LIB && -r $RA_WALLET/cwallet.sso && -s $ORACLE_HOME/dbs/orapw$ORACLE_SID ]] || die "Missing RA module, wallet or password file"
  for f in "$ORACLE_HOME/dbs/"{spfile$ORACLE_SID.ora,init$ORACLE_SID.ora,spfile.ora}; do
   [[ ! -e $f && ! -L $f ]] || die "Existing $f"
@@ -412,7 +422,18 @@ for action in preview restore; do
  {
  echo 'run {'
  for ((i=1;i<=CHANNELS;i++)); do channel "$i"; done
- if [[ $action == preview ]]; then echo 'restore database preview;'; else printf '%s\n' 'set newname for database to new;' 'restore database;' 'switch datafile all;' 'switch tempfile all;'; fi
+ if [[ $action == preview ]]; then
+  echo 'restore database preview;'
+ else
+  echo 'set newname for database to new;'
+  while IFS= read -r id; do
+   [[ $id =~ ^[1-9][0-9]*$ ]] || die "Bad tempfile number"
+   echo "set newname for tempfile $id to new;"
+  done < tempfile-ids.txt
+  echo 'restore database;'
+  echo 'switch datafile all;'
+  if [[ -s tempfile-ids.txt ]]; then echo 'switch tempfile all;'; fi
+ fi
  echo '}'
  echo 'exit;'
  } > "$action.rman"
@@ -443,8 +464,11 @@ case ${1:-help} in
  apply)
   [[ ${2:-} == TRANSPORT-READY ]] || { echo "Stopped: direct transport must be confirmed first" >&2; exit 2; }
   exec bash ./standby-engine.sh apply ./standby-site.sh ./snapshot "$2" ;;
- plan|finish|status) exec bash ./standby-engine.sh "$1" ./standby-site.sh ./snapshot ;;
- build) exec bash ./standby-engine.sh build ./standby-site.sh ./snapshot "BUILD-$NEW_UNIQUE-$EXPECTED_DBID" ;;
+ archives) exec bash ./standby-engine.sh archives ./standby-site.sh ./snapshot "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
+ plan|inspect|finish|status) exec bash ./standby-engine.sh "$1" ./standby-site.sh ./snapshot ;;
+ build)
+  [[ ${2:-} == ISOLATED-ASM ]] || { echo "Verify DR2 cannot see original ASM files, then use build ISOLATED-ASM" >&2; exit 2; }
+  exec bash ./standby-engine.sh build ./standby-site.sh ./snapshot "BUILD-$NEW_UNIQUE-$EXPECTED_DBID" "$2" ;;
  help) cat <<INFO
 DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
 1. Review generated/ and snapshot/. Confirm two free SIDs, matching homes, ASM space,
@@ -454,8 +478,9 @@ DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
 2. bash build-standby.sh plan
    bash build-standby.sh generate   (write numbered review files only)
    Choose manual execution OR continue with the automated steps below.
-3. bash build-standby.sh build   (creates files and restores the database; do not repeat)
-4. Review rac.ora.review, reconcile inherited redo paths and tempfiles. Leave the
+3. bash build-standby.sh build ISOLATED-ASM   (creates files and restores the database; do not repeat)
+4. bash build-standby.sh inspect
+   Review rac.ora.review, reconcile inherited redo paths and tempfiles. Leave the
    restored instance mounted. Run bash build-standby.sh rac CONFIGURE-RAC
    to add missing SRLs, create shared files, restart via Clusterware and verify.
 5. bash build-standby.sh finish  (checks DR2 and prints commented DBA notes)
@@ -464,6 +489,7 @@ DR2 $NEW_UNIQUE on $TARGET_HOST, DBID $EXPECTED_DBID. Run as the Oracle owner.
 7. Only after verifying transport, use bash build-standby.sh apply TRANSPORT-READY
    to enable gap requests and recovery on DR2. This can contact the primary.
 8. bash build-standby.sh status
+Optional before apply: archives THREAD FIRST LAST preview (or RESTORE-LOGS).
 INFO
  ;;
  *) echo "Unknown action" >&2; exit 2 ;;
@@ -476,11 +502,11 @@ RUNNER
  cd "$tool_dir"
  tar -czf "$bundle.tar.gz" -- "${bundle##*/}"
  tar -tzf "$bundle.tar.gz" >/dev/null
- echo "Transfer only this protected build kit to DR2: $bundle.tar.gz"
- sha256sum "$bundle.tar.gz"
+ echo "Transfer the protected kit and checksum to DR2: $bundle.tar.gz"
+ sha256sum "${bundle##*/}.tar.gz" | tee "$bundle.tar.gz.sha256"
  exit 0
 fi
-for artifact in instance.ora init.ora control.rman preview.rman restore.rman clusterware.review redo-plan.txt; do
+for artifact in tempfile-ids.txt instance.ora init.ora control.rman preview.rman restore.rman clusterware.review redo-plan.txt; do
  cmp "$tool_dir/generated/$artifact" "$artifact" || die "Generated plan differs: $artifact"
 done
 echo "Review source.txt, init.ora, and *.rman"
@@ -492,10 +518,21 @@ cat disk-groups.txt
 for group in "$DATA" "$FRA"; do
  awk -v g="${group#+}/" '$1=="MOUNTED" && toupper($NF)==g {ok=1} END {exit !ok}' disk-groups.txt || die "ASM diskgroup unavailable: $group"
 done
-[[ $mode == build ]] || exit 0
 asm_local ls "$DATA/" > data-root.txt
 asm_local ls "$FRA/" > reco-root.txt
 if awk -v n="$NEW_UNIQUE/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END {exit !found}' data-root.txt reco-root.txt; then die "Existing target ASM namespace"; fi
+check_asm_roots
+capacity_report
+if [[ $mode == plan ]]; then
+ printf '%s\n' "$fingerprint" > "$run/plan.sha"
+ printf '%s\n' "$run" > "$base/latest-plan"
+ echo "PLAN PASSED. Review ASM capacity, site isolation, SBT access, channel settings and backup coverage before build."
+ exit 0
+fi
+planned=$(cat "$base/latest-plan") || die "Run plan first"
+[[ $planned == "$base"/run.* && $(cat "$planned/plan.sha") == "$fingerprint" ]] || die "Run plan on this kit first"
+cmp "$planned/collected.sha256" collected.sha256 || die "Plan snapshot differs"
+[[ ${5:-} == ISOLATED-ASM ]] || die "Confirm independent ASM storage first"
 mkdir -p "$TARGET_ADMIN/$NEW_UNIQUE/adump"
 [[ $run =~ ^/[a-zA-Z0-9_./-]+$ ]] || die "Unsafe HOME"
 sql <<SQL
@@ -507,9 +544,19 @@ sql <<SQL
 alter database mount standby database;
 $guard
 select name,resetlogs_change#,controlfile_type from v\$database;
+select con_id,status,wallet_type,wrl_parameter from v\$encryption_wallet;
+declare n number;
+begin
+ select count(*) into n from v\$encryption_wallet where con_id in (0,1)
+ and status in ('OPEN','OPEN_UNKNOWN_MASTER_KEY_STATUS') and wallet_type='AUTOLOGIN'
+ and rtrim(wrl_parameter,'/')='$wallet/tde';
+ if n=0 then raise_application_error(-20230,'Verify the target TDE auto-login wallet before datafile restore'); end if;
+end;
+/
 SQL
 sql > mounted <<SQL
 select 'DF|'||file#||'|'||creation_change#||'|'||bytes from v\$datafile;
+select 'TF|'||file# from v\$tempfile;
 select 'MATCH' from v\$database where resetlogs_change#=$incarnation and controlfile_type='STANDBY';
 select 'FILE|'||name from v\$datafile union all select 'FILE|'||member from v\$logfile union all select 'FILE|'||name from v\$tempfile;
 SQL
@@ -517,6 +564,9 @@ grep -qx MATCH mounted || die "Wrong incarnation or controlfile type"
 grep '^DF|' mounted | cut -d'|' -f1-3 | sort > mounted.files
 grep '^DF|' source.txt | cut -d'|' -f1-3 | sort > source.files
 cmp source.files mounted.files || die "Control file datafile inventory differs from DR1"
+awk -F'|' '$1=="TF"{print $2}' mounted | sort -u > mounted.tempfiles
+cmp tempfile-ids.txt mounted.tempfiles || die "Tempfile inventory differs from DR1"
+check_inherited_paths
 rman target / nocatalog cmdfile=preview.rman
 rman target / nocatalog cmdfile=restore.rman
 printf '%s\n' "$run" > "$base/restored"
@@ -544,4 +594,5 @@ create spfile='$DATA/$NEW_UNIQUE/spfile$NEW_UNIQUE.ora' from pfile='$run/rac.ora
 # Then follow clusterware.review. Recheck placement and restart policy.
 EOF
 sha256sum rac.ora.review > rac.sha
-echo "Review the generated RAC settings, check inherited redo paths, then run rac CONFIGURE-RAC."
+inspect_restored
+echo "Review the RAC settings and inspect report before rac CONFIGURE-RAC."
