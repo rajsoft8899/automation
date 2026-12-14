@@ -246,3 +246,96 @@ end;
 /
 SQL
 }
+
+# Resolve mounted ASM namespaces before RMAN can switch an OMF name.
+check_asm_roots(){
+ local name
+ for name in "$PRIMARY_UNIQUE" "$SOURCE_UNIQUE" "$NEW_UNIQUE"; do
+  if awk -v n="$name/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END {exit !found}' data-root.txt reco-root.txt; then
+   die "Reserved database directory visible on target: $name"
+  fi
+ done
+}
+check_inherited_paths(){
+ local dg dbdir rest
+ awk -F'|' '$1=="FILE"{print $2}' mounted | sort -u > inherited-paths.txt
+ [[ -s inherited-paths.txt ]] || die "No control file paths"
+ while IFS=/ read -r dg dbdir rest; do
+  [[ $dg =~ ^\+[a-zA-Z0-9_]+$ && $dbdir =~ ^[a-zA-Z0-9_]+$ && -n $rest ]] || die "Review non-OMF source path $dg/$dbdir"
+  if [[ ${dbdir^^} == "${NEW_UNIQUE^^}" ]]; then die "Source path already uses target unique name"; fi
+  if awk -v g="${dg#+}/" '$1=="MOUNTED" && toupper($NF)==toupper(g) {ok=1} END{exit !ok}' disk-groups.txt; then
+   if [[ ! -s "root-${dg#+}.txt" ]]; then asm_local ls "$dg/" > "root-${dg#+}.txt"; fi
+   if awk -v n="$dbdir/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END{exit !found}' "root-${dg#+}.txt"; then
+    die "Inherited ASM directory visible on DR2: $dg/$dbdir. Stop and verify isolation"
+   fi
+  fi
+ done < inherited-paths.txt
+}
+capacity_report(){
+ local data_mb redo_mb reco_mb value dg need
+ read -r data_mb redo_mb < <(awk -F'|' '
+  $1=="DF" {d+=$4}
+  $1=="TF" {d+=$3}
+  $1=="ORL" {r+=(2*$3+1)*$4}
+  END{printf "%.0f %.0f\n",int((d+1048575)/1048576),int((r+1048575)/1048576)}' source.txt)
+ reco_mb=$(( FRA_GB * 1024 + redo_mb ))
+ for dg in "$DATA" "$FRA"; do
+  if [[ $dg == "$DATA" ]]; then need=$((data_mb+redo_mb)); else need=$reco_mb; fi
+  value=$(awk -v g="${dg#+}/" '{for(i=1;i<=NF;i++) if(toupper($i)=="USABLE_FILE_MB") c=i}
+   $1=="MOUNTED" && toupper($NF)==g && c{print $c}' disk-groups.txt)
+  echo "$dg estimated allocation $need MiB; reported usable ${value:-UNKNOWN} MiB"
+  if [[ $value =~ ^-?[0-9]+$ ]] && (( value < need )); then die "Insufficient reported usable space in $dg"; fi
+ done
+ echo "Allow extra capacity for controls, metadata, growth and any additional groups. Verify unknown figures independently."
+}
+inspect_restored(){
+ sql <<SQL
+$guard
+select name,status from v\$controlfile;
+select con_id,status,wallet_type,wrl_parameter from v\$encryption_wallet;
+select file#,name,error from v\$datafile_header where error is not null or instr(upper(name),upper('$DATA/$NEW_UNIQUE/'))<>1;
+select file#,name from v\$tempfile;
+select type,group#,status,member from v\$logfile order by type,group#;
+select o.thread#, o.cnt+1 required, o.sz required_bytes,
+ (select count(*) from v\$standby_log s where s.thread#=o.thread# and s.bytes>=o.sz) sized_groups
+from (select thread#,count(*) cnt,max(bytes) sz from v\$log group by thread#) o;
+select * from v\$archive_gap;
+select min(checkpoint_change#) oldest_file_scn from v\$datafile_header;
+SQL
+ echo "Review all paths, headers, key coverage and both threads. Output is diagnostic only."
+}
+archive_range(){
+ local thread=$1 first=$2 last=$3 action=$4 suffix ticket
+ [[ $thread =~ ^[1-9][0-9]{0,3}$ && $first =~ ^[1-9][0-9]{0,9}$ && $last =~ ^[1-9][0-9]{0,9}$ ]] || die "Expected thread, first and last sequence"
+ (( last >= first && last <= 4294967295 )) || die "Invalid inclusive sequence range"
+ check_marker
+ [[ -f $base/verified && $(cat "$base/verified") == "$previous" ]] || die "Finish must pass before archive restore"
+ grep -q "^ORL|$thread|" "$previous/source-orl" || die "Thread absent from DR1"
+ ticket="$previous/archive-$thread-$first-$last.preview"
+ case $action in
+  preview) suffix=' preview' ;;
+  RESTORE-LOGS) [[ -s $ticket ]] || die "Preview this exact range first"; suffix='' ;;
+  *) die "Use archives THREAD FIRST LAST preview or RESTORE-LOGS" ;;
+ esac
+ sql <<SQL
+$guard
+declare n number;
+begin
+ select count(*) into n from v\$managed_standby where process like 'MRP%';
+ if n<>0 then raise_application_error(-20220,'Restore archives before starting apply'); end if;
+end;
+/
+select space_limit,space_used,space_reclaimable from v\$recovery_file_dest;
+SQL
+ {
+  echo 'run {'
+  grep '^allocate channel ' "$previous/restore.rman"
+  echo "restore archivelog from sequence $first until sequence $last thread $thread$suffix;"
+  echo '}'
+  echo 'exit;'
+ } > archives.rman
+ grep '^allocate channel ' "$previous/restore.rman" | cmp - <(grep '^allocate channel ' "$tool_dir/generated/restore.rman") || die "Channel configuration changed"
+ rman target / nocatalog cmdfile=archives.rman
+ if [[ $action == preview ]]; then printf '%s\n' "$run" > "$ticket"; fi
+ echo "Review $run/engine.log for completeness. A successful RMAN exit does not prove every sequence exists."
+}

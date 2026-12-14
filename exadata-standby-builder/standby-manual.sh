@@ -46,6 +46,7 @@ cp ../generated/control.rman reference-control.rman.txt
 cp ../generated/preview.rman reference-preview.rman.txt
 cp ../generated/restore.rman reference-restore.rman.txt
 cp ../generated/datafile-inventory.txt reference-datafiles.txt
+cp ../generated/tempfile-ids.txt reference-tempfile-ids.txt
 cp ../generated/source-orl reference-threads.txt
 awk -F'|' '$1=="TDEHASH" {print $3"  "$2}' ../snapshot/source.txt > reference-wallet.sha256.txt
 [[ $(wc -l < reference-wallet.sha256.txt) == 2 ]]
@@ -104,7 +105,9 @@ for f in "$sp" "$sp.pre-rac" "$ORACLE_HOME/dbs/init$ORACLE_SID.ora" "$ORACLE_HOM
 asm_local ls "$DATA/" > data-root.dat
 asm_local ls "$FRA/" > reco-root.dat
 cat data-root.dat reco-root.dat
-if awk -v n="$NEW_UNIQUE/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END {exit !found}' data-root.dat reco-root.dat; then echo "Existing ASM namespace"; exit 1; fi
+for reserved in "$NEW_UNIQUE" "$PRIMARY_UNIQUE" "$SOURCE_UNIQUE"; do
+if awk -v n="$reserved/" '{for(i=1;i<=NF;i++) if(toupper($i)==toupper(n)) found=1} END {exit !found}' data-root.dat reco-root.dat; then echo "Existing ASM namespace"; exit 1; fi
+done
 # STOP if the target namespace already exists in either listing.
 if sqlplus -L -s / as sysdba > idle-check.dat 2>&1 <<'SQL'
 whenever sqlerror exit failure
@@ -149,12 +152,16 @@ end;
 /
 spool mounted-files.dat
 select 'DF|'||file#||'|'||creation_change# from v\$datafile;
+select 'TF|'||file# from v\$tempfile;
 spool off
 exit
 SQL
 cut -d'|' -f1-3 reference-datafiles.txt | sort > expected.dat
 grep '^DF|' mounted-files.dat | sort > actual.dat
 diff -u expected.dat actual.dat
+awk -F'|' '\$1=="TF"{print \$2}' mounted-files.dat | sort -u > actual-temp.dat
+diff -u reference-tempfile-ids.txt actual-temp.dat
+# STOP unless original ASM namespaces are unreachable on this target.
 EOF
 echo 'rman target / nocatalog cmdfile=reference-preview.rman.txt' > 07-preview.txt
 echo '# STOP unless the preview and required recovery range are acceptable.' >> 07-preview.txt

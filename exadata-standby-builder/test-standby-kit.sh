@@ -10,11 +10,14 @@ bash -n test-standby-kit.sh
 bash -n standby-manual.sh
 bash -n standby-site.example.sh
 [[ $(id -u) != 0 ]] || { echo "Use a non-root account"; exit 1; }
-testdir=$(mktemp -d /tmp/dr2test.XXXXXXXX)
+testdir=$(mktemp -d "${TMPDIR:-/tmp}/dr2testXXXXXXXX")
 echo "Test artifacts: $testdir"
 cp prepare-standby.sh standby-setup.sh standby-manual.sh "$testdir/"
 cd "$testdir"
-mkdir -p fake/bin fake/tde
+mkdir -p fake/bin fake/tde target/bin target/dbs target/lib target/wallet grid/bin home private/incoming
+# Redirect ACFS paths in the throwaway fixture copy only.
+sed -i "s|/u05|$testdir/u05|g" prepare-standby.sh standby-setup.sh standby-manual.sh
+mkdir "$testdir/u05"
 echo fake-wallet-sentinel > fake/tde/ewallet.p12
 echo fake-autologin-sentinel > fake/tde/cwallet.sso
 cat > standby-site.sh <<'CONFIG'
@@ -24,10 +27,10 @@ SOURCE_UNIQUE=DEMO_DR1
 SOURCE_SID=DEMO1
 EXPECTED_DBID=AUTO
 TARGET_HOST=unused.invalid
-TARGET_ADMIN=/tmp/demo
+TARGET_ADMIN="$PWD/admin"
 ACTIVE_NODE=target1
 PEER_NODE=target2
-ORACLE_HOME=/tmp/unconfigured
+ORACLE_HOME="$PWD/target"
 ORACLE_SID=TARGET1
 PEER_SID=TARGET2
 NEW_UNIQUE=DEMO_DR2
@@ -35,7 +38,7 @@ PRIMARY_TNS=DEMO_MAIN
 PRIMARY_UNIQUE=DEMO
 DR2_TNS=DEMO_DR2
 PRIMARY_DEST=3
-GRID_HOME=/tmp/unconfigured
+GRID_HOME="$PWD/grid"
 ASM_SID=+ASM1
 DATA=+DATA
 FRA=+RECO
@@ -69,6 +72,8 @@ RACPARAM|DEMO2|thread|2
 RACPARAM|DEMO1|undo_tablespace|UNDO1
 RACPARAM|DEMO2|undo_tablespace|UNDO2
 DF|1|800|104857600
+TF|1|16777216
+TF|4|16777216
 BYTES|104857600
 ORL|1|3|104857600
 ORL|2|3|104857600
@@ -85,11 +90,16 @@ esac
 SRVMOCK
 chmod 700 fake/bin/*
 bash prepare-standby.sh collect
+sha256sum -c DR2-*.tar.gz.sha256
 mkdir extracted
 tar -xzf DR2-*.tar.gz -C extracted
 cd extracted/DR2-*
 bash -n build-standby.sh
 bash build-standby.sh help
+if bash build-standby.sh build > refused.log 2>&1; then exit 1; fi
+grep -q ISOLATED-ASM refused.log
+grep -Fxq 'set newname for tempfile 1 to new;' generated/restore.rman
+grep -Fxq 'set newname for tempfile 4 to new;' generated/restore.rman
 # Generate twice without a real Oracle installation. No previous edits are overwritten.
 bash build-standby.sh generate
 bash build-standby.sh generate
@@ -111,9 +121,72 @@ for dir in "${kits[@]}"; do
  )
 done
 grep -Fq "restore standby controlfile from 'latest_handle'" generated/control.rman
-grep -Fq 'SBT_LIBRARY=/tmp/unconfigured/lib/libra.so' generated/control.rman
-grep -Fq 'RA_WALLET=location=file:/tmp/unconfigured/wallet credential_alias=unused.invalid' generated/control.rman
+grep -Fq "SBT_LIBRARY=$testdir/target/lib/libra.so" generated/control.rman
+grep -Fq "RA_WALLET=location=file:$testdir/target/wallet credential_alias=unused.invalid" generated/control.rman
 if grep -rEq 'fake-(wallet|autologin)-sentinel' .; then echo "Secret leaked"; exit 1; fi
+# Only local fixture files and disposable command doubles below this point.
+export HOME="$testdir/home" FIX="$testdir"
+cp "$FIX/fake/tde/"* "$FIX/private/incoming/"
+echo dummy > "$FIX/private/incoming/orapw"
+touch "$FIX/target/lib/libra.so" "$FIX/target/wallet/cwallet.sso"
+cat > "$FIX/target/bin/fake-tool" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+case "${0##*/}" in
+ hostname) echo unused.invalid ;;
+ findmnt) if [[ $* == *FSTYPE* ]]; then echo acfs; else echo "$FIX/u05"; fi ;;
+ srvctl)
+  case "$1" in
+   config) if [[ -e $FIX/registered ]]; then
+    printf '%s\n' 'Database unique name: DEMO_DR2' 'Database role: PHYSICAL_STANDBY' 'Type: RAC' 'Database instances: TARGET1,TARGET2' 'Configured nodes: target1,target2'
+   fi ;;
+   add) echo "$*" >> "$FIX/operations"; touch "$FIX/registered" ;;
+   start) echo "$*" >> "$FIX/operations" ;;
+   status) printf '%s\n' 'Instance TARGET1 is running on node target1' 'Instance TARGET2 is not running on node target2' ;;
+   *) exit 5 ;;
+  esac ;;
+ asmcmd)
+  case "$1" in
+   lsdg) printf '%s\n' 'State Usable_file_MB Name' 'MOUNTED 999999 DATA/' 'MOUNTED 999999 RECO/' ;;
+   ls) echo "SAMPLEFILE" ;;
+   pwcopy) echo "$*" >> "$FIX/operations" ;;
+   *) exit 5 ;;
+  esac ;;
+ sqlplus)
+  q=$(cat)
+  case "$q" in
+   *'select 1 from dual;'*) echo ORA-01034; exit 1 ;;
+   *'startup nomount'*) touch "$FIX/target/dbs/spfileTARGET1.ora" ;;
+   *"select 'MATCH'"*) printf '%s\n' 'DF|1|800|104857600' 'TF|1' 'TF|4' MATCH 'FILE|+DATA/DEMO_DR1/DATAFILE/a.1.1' ;;
+   *'select name from v$controlfile order by name;'*) printf '%s\n' '+DATA/DEMO_DR2/CONTROLFILE/c.1.1' '+RECO/DEMO_DR2/CONTROLFILE/c.2.2' ;;
+   *"select 'ORL|"*) printf '%s\n' 'ORL|1|3|104857600' 'ORL|2|3|104857600' ;;
+   *'select member from v$logfile;'*) echo '+DATA/DEMO_DR2/ONLINELOG/l.1.1' ;;
+   *'recover managed standby database disconnect'*) echo apply >> "$FIX/operations" ;;
+  esac ;;
+ rman) [[ $* == 'target / nocatalog cmdfile='* ]] || exit 5; echo "$*" >> "$FIX/operations" ;;
+ *) exit 5 ;;
+esac
+MOCK
+chmod 700 "$FIX/target/bin/fake-tool"
+for cmd in hostname findmnt srvctl sqlplus rman; do ln "$FIX/target/bin/fake-tool" "$FIX/target/bin/$cmd"; done
+ln "$FIX/target/bin/fake-tool" "$FIX/grid/bin/asmcmd"
+# Never invoke a real tool. Confirm this extracted kit has only test paths.
+grep -Fxq "ORACLE_HOME=$FIX/target" standby-site.sh
+grep -Fxq "GRID_HOME=$FIX/grid" standby-site.sh
+grep -Fq "$FIX/u05/wallets/" standby-engine.sh
+bash build-standby.sh stage "$FIX/private/incoming"
+bash build-standby.sh plan
+bash build-standby.sh build ISOLATED-ASM
+bash build-standby.sh inspect
+bash build-standby.sh rac CONFIGURE-RAC
+bash build-standby.sh finish
+bash build-standby.sh archives 1 10 12 preview
+bash build-standby.sh archives 1 10 12 RESTORE-LOGS
+bash build-standby.sh apply TRANSPORT-READY
+bash build-standby.sh status
+[[ $(grep -c '^add instance' "$FIX/operations") == 2 ]]
+[[ $(grep -c '^start instance' "$FIX/operations") == 1 ]]
+grep -qx apply "$FIX/operations"
 source ./standby-setup.sh
 die(){ echo "$*" >&2; exit 1; }
 snapshot=$PWD/snapshot
@@ -134,4 +207,4 @@ sed -n '/^cat > primary-dba-review.txt <<EOF$/,/^EOF$/p' standby-engine.sh | sed
 if grep -v '^--' review.test; then exit 1; fi
 echo "tamper" >> generated/restore.rman
 if bash build-standby.sh help >/dev/null 2>&1; then echo "Checksum failure was missed"; exit 1; fi
-echo "PASS: fixture kit generation, extraction, parameter mapping and checksum rejection"
+echo "PASS: synthetic DR1 and DR2 workflow, recovery gates and tamper checks. No Oracle tests performed."
